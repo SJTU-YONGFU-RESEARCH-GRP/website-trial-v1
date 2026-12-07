@@ -1,0 +1,70 @@
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -1980,8 +1980,20 @@
+ 
+                     if (is_routable) {
+                         cell_routable = true;
+-                        std::string cp_gds = "cp " + curw_best_gds_path.string() + " " + gds_path.string();
+-                        system(cp_gds.c_str());
++                        if (setting.experimental_sky130_contact_plan) {
++                            std::error_code copy_error;
++                            const auto destination = gds_path / curw_best_gds_path.filename();
++                            const bool copied = fs::copy_file(curw_best_gds_path, destination,
++                                fs::copy_options::overwrite_existing, copy_error);
++                            if (!copied || copy_error) {
++                                cell_routable = false;
++                                std::cerr << "ERROR: routed SKY130 cell has no copyable GDS: "
++                                          << curw_best_gds_path << " " << copy_error.message() << std::endl;
++                            }
++                        } else {
++                            std::string cp_gds = "cp " + curw_best_gds_path.string() + " " + gds_path.string();
++                            system(cp_gds.c_str());
++                        }
+                     }
+ 
+                     if (is_m1_routable) break;
+@@ -1995,6 +2007,10 @@
+                 need_placement = true;
+             }
+             setting.relaxation = base_relaxation;
++            if (setting.experimental_sky130_contact_plan && !cell_routable) {
++                std::cerr << "ERROR: no routed GDS for experimental SKY130 cell " << temp.name << std::endl;
++                placement_replay_failed = true;
++            }
+        }
+ 
+        else { 
+@@ -2210,8 +2226,20 @@
+ 
+                     if (is_routable) {
+                         cell_routable = true;
+-                        std::string cp_gds = "cp " + curw_best_gds_path.string() + " " + gds_path.string();
+-                        system(cp_gds.c_str());
++                        if (setting.experimental_sky130_contact_plan) {
++                            std::error_code copy_error;
++                            const auto destination = gds_path / curw_best_gds_path.filename();
++                            const bool copied = fs::copy_file(curw_best_gds_path, destination,
++                                fs::copy_options::overwrite_existing, copy_error);
++                            if (!copied || copy_error) {
++                                cell_routable = false;
++                                std::cerr << "ERROR: routed SKY130 cell has no copyable GDS: "
++                                          << curw_best_gds_path << " " << copy_error.message() << std::endl;
++                            }
++                        } else {
++                            std::string cp_gds = "cp " + curw_best_gds_path.string() + " " + gds_path.string();
++                            system(cp_gds.c_str());
++                        }
+                     }
+ 
+                     if (is_m1_routable) break;
+@@ -2224,6 +2252,10 @@
+                 need_placement = true;
+             }
+             setting.relaxation = base_relaxation;
++            if (setting.experimental_sky130_contact_plan && !cell_routable) {
++                std::cerr << "ERROR: no routed GDS for experimental SKY130 cell " << temp.name << std::endl;
++                placement_replay_failed = true;
++            }
+        }
+        out << std::endl;
+     }

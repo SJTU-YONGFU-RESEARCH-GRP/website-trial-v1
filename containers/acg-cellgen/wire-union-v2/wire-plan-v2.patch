@@ -1,0 +1,31 @@
+--- a/src/Router.cpp
++++ b/src/Router.cpp
+@@ -2682,9 +2682,8 @@
+             }
+             for (int y=0;y<track_num;++y) for (int x=0;x<col_size;++x) {
+                 const int cx=layout_center_x_nm_for_grid_pin(x,pitch), cy=height-trackpitch*(y+1);
+-                // Register each emitted M1 vertex as well as edges: a
+-                // disconnected or endpoint vertex is real physical metal.
+-                registry.offer_metal_wire(net,{cx-half,cy-half,cx+half,cy+half},metal_grid[idx(x,y,0,ni)]==1);
++                // Edge rectangles include their endpoints. Contact and via
++                // pads are registered separately; a bare grid node is not metal.
+                 auto via=plan_via1(net,cx,cy);
+                 const Sky130PlanKey vk{net,x,y};
+                 if (registry.offer_via(opt,"via:"+net+":"+std::to_string(x)+":"+std::to_string(y),via,via_grid[i_idx(x,y,0,ni)]==1))
+@@ -5547,7 +5546,6 @@
+                     auto emit_rect=[&](int x0,int y0,int x1,int y1) {
+                         out << "BOUNDARY;\nLAYER " << static_cast<int>(LAYER::M1) << ";\nDATATYPE " << static_cast<int>(LAYER::M1_DT) << ";\nXY 5;\n X: " << gds_x4(x0) << "; Y: " << y0*4 << ";\n X: " << gds_x4(x1) << "; Y: " << y0*4 << ";\n X: " << gds_x4(x1) << "; Y: " << y1*4 << ";\n X: " << gds_x4(x0) << "; Y: " << y1*4 << ";\n X: " << gds_x4(x0) << "; Y: " << y0*4 << ";\nENDEL;\n";
+                     };
+-                    emit_rect(cx-half,cy-half,cx+half,cy+half);
+                     if (point.x<col_size-1 && route_ref->hor_grid[0][point.y][point.x]) {
+                         const int nx=layout_center_x_nm_for_grid_pin(point.x+1,gate_pitch);
+                         emit_rect(cx-half,cy-half,nx+half,cy+half);
+@@ -5601,7 +5599,7 @@
+ 				}
+ 			}
+ 
+-			if (!component_points.empty()) {
++			if (!component_points.empty() && !(setting.experimental_sky130_contact_plan && metal_layer_index==0)) {
+ 				const Point& label_anchor = component_points[0];
+ 				const int label_cy = track_y[label_anchor.y];
+ 				const int label_cx = layout_center_x_nm_for_grid_pin(label_anchor.x, gate_pitch);

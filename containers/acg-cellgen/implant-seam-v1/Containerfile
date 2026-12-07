@@ -1,0 +1,17 @@
+FROM sha256:34f5b06aeb0073985b15fe79649d218c1ebfaf003055c7ce7d82616138be9fe9
+USER 0:0
+COPY wire-union-v2-to-implant-seam.patch /tmp/implant-seam.patch
+RUN echo '10bc69d911febca9dff2641b770ff230e86a0c3f61d1af13320d73bd4b790383  /tmp/implant-seam.patch' | sha256sum -c - && \
+    cd /src/proj/autocellgen-MR && \
+    echo '7913e6a4bd57b89c70ac89732c52b0027e8d830f916c170fb3b907d5b5e6c139  src/Router.cpp' | sha256sum -c - && \
+    patch --batch --fuzz=0 -p1 < /tmp/implant-seam.patch && \
+    echo 'eb57307688b8728669d81c2e39ea01c3c5291a52fe9d553d73e94ab9e0337711  src/Router.cpp' | sha256sum -c - && \
+    echo '3bfdec2dd281364571517f7eef307843094b6d0d32d1a43f82b8196441097f3d  include/Sky130ContactRegistry.h' | sha256sum -c - && \
+    echo '9d3e5d8e852a7451cb7ffbfb5c71c8d24f4813171aeb6ef040322d8700d2397b  test/sky130_contact_registry_test.cpp' | sha256sum -c - && \
+    cmake -S . -B /tmp/implant-build -DCMAKE_BUILD_TYPE=Release && \
+    cmake --build /tmp/implant-build --parallel 4 && \
+    (cd /tmp/implant-build && ctest --output-on-failure) && \
+    install -m 755 /tmp/implant-build/bin/autocell /opt/acg/bin/autocell && \
+    sha256sum /opt/acg/bin/autocell && cmake --version | head -1 && /opt/acg/bin/z3 --version && /usr/bin/klayout -v && \
+    rm -rf /tmp/implant-build /tmp/implant-seam.patch
+USER 65534:65534

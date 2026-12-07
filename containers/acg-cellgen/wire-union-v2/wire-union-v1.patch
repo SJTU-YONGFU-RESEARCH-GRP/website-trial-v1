@@ -1,0 +1,160 @@
+--- a/src/Router.cpp
++++ b/src/Router.cpp
+@@ -1241,7 +1241,7 @@
+     return plan;
+ }
+ 
+-void Router::add_detailed_routing_formulation(z3::context & c, z3::optimize & opt, bool enable_extension_spacing, int route_accept_stage_add, int keepout_weight_add, bool enable_objectives) {
++void Router::add_detailed_routing_formulation(z3::context & c, z3::optimize & opt, bool enable_extension_spacing, int route_accept_stage_add, int keepout_weight_add, bool enable_objectives, std::shared_ptr<sky130_contact::Registry>* registry_out) {
+ 
+ 	// Variables for detailed routing
+ 	// metal routing map (x, y, z, n)1
+@@ -2636,7 +2636,9 @@
+                 opt.add(c.bool_val(false));
+             }
+         }
+-        Registry registry(c);
++        auto registry_holder = std::make_shared<Registry>(c);
++        Registry& registry = *registry_holder;
++        if (registry_out) *registry_out = registry_holder;
+         auto offer = [&](const std::string& net, const Point& pt, const z3::expr& selected) {
+             auto plan=make_sky130_contact_plan(net,pt.x,pt.y);
+             if (!plan) { std::cout << "SKY130_CONTACT_REJECT " << net << " " << pt.x << " " << pt.y << std::endl; opt.add(!selected); return; }
+@@ -3843,16 +3845,37 @@
+ 				params.set("pb.compile_equality", setting.z3_opt_pb_compile_equality);
+ 				params.set("maxres.maximize_assignment", setting.z3_opt_maxres_maximize_assignment);
+ 				opt_holder->set(params);
++                std::shared_ptr<sky130_contact::Registry> m1_registry;
+ 				add_detailed_routing_formulation(
+ 					*c_holder,
+ 					*opt_holder,
+ 					true,
+ 					stage.route_accept_add,
+ 					stage.keepout_weight_add,
+-					profile.enable_objectives);
++					profile.enable_objectives, &m1_registry);
+ 
+ 				auto start = std::chrono::high_resolution_clock::now();
+-				const z3::check_result attempt_result = opt_holder->check();
++                z3::check_result attempt_result = z3::unknown;
++                constexpr int max_m1_union_attempts=12;
++                for (int union_attempt=0;union_attempt<max_m1_union_attempts;++union_attempt) {
++                    attempt_result=opt_holder->check();
++                    if (attempt_result!=z3::sat || !setting.experimental_sky130_contact_plan) break;
++                    if (!m1_registry) throw std::runtime_error("missing SKY130 M1 geometry registry");
++                    const auto model=opt_holder->get_model();
++                    if (!m1_registry->has_small_m1_hole(model)) {
++                        std::cout << "SKY130_M1_HOLE_CHECK pass attempts=" << union_attempt+1 << std::endl;
++                        if (std::getenv("SKY130_DUMP_M1_MODEL")) {
++                            const auto b=compute_gds_cell_x_bounds(place_sol,DESIGN_RULE::GATE_PITCH,DESIGN_RULE::GATE_WIDTH,DESIGN_RULE::MIN_ACTIVE_HEIGHT,DESIGN_RULE::ACTIVE_UNIT);
++                            m1_registry->dump_m1_rectangles(model,b.origin_shift);
++                        }
++                        break;
++                    }
++                    std::cout << "SKY130_M1_HOLE_CHECK rejected attempt=" << union_attempt+1 << std::endl;
++                    opt_holder->add(m1_registry->block_m1_assignment(model));
++                    attempt_result=z3::unknown;
++                }
++                if (setting.experimental_sky130_contact_plan && attempt_result==z3::unknown)
++                    std::cout << "SKY130_M1_HOLE_CHECK exhausted_or_solver_unknown" << std::endl;
+                 static bool dumped_core=false;
+                 if (setting.experimental_sky130_contact_plan && attempt_result==z3::unsat &&
+                     std::getenv("SKY130_DIAG_UNSAT_CORE") && !dumped_core) {
+--- a/include/Router.h
++++ b/include/Router.h
+@@ -16,6 +16,8 @@
+ #include <map>
+ #include <tuple>
+ #include <limits>
++
++namespace sky130_contact { class Registry; }
+ 
+ struct PathfinderProbeOptions {
+     int max_iterations = 6;
+@@ -197,7 +199,7 @@
+     bool select_external_pin_for_net(const std::string& net);
+     void write_lvs1_manifest(const fs::path& gds_path, const std::string& cell_name,
+                              const std::string& mode) const;
+-    void add_detailed_routing_formulation (z3::context & c, z3::optimize & opt, bool enable_extension_spacing = true, int route_accept_stage_add = 0, int keepout_weight_add = 0, bool enable_objectives = true);
++    void add_detailed_routing_formulation (z3::context & c, z3::optimize & opt, bool enable_extension_spacing = true, int route_accept_stage_add = 0, int keepout_weight_add = 0, bool enable_objectives = true, std::shared_ptr<sky130_contact::Registry>* registry_out = nullptr);
+ 
+     z3::check_result solve_SMT (z3::optimize &opt);
+ 
+--- a/include/Sky130ContactRegistry.h
++++ b/include/Sky130ContactRegistry.h
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "Sky130ContactGeometry.h"
++#include <boost/polygon/polygon.hpp>
+ #include <stdexcept>
+ #include <map>
+ #include <iostream>
+@@ -122,6 +123,48 @@
+             }
+         }
+     }
++    // Analyze the physical union across all nets, not individual ownership.
++    // Integer nm coordinates make the open-PDK 0.14 um^2 bound exactly 140000 nm^2.
++    // The deck's separate Euclidean m1.2 spacing remains an independent PV check.
++    bool has_small_m1_hole(const z3::model& model) const {
++        using namespace boost::polygon;
++        polygon_set_data<int64_t> metal;
++        auto add_shape = [&](const Rect& r) {
++            metal.insert(rectangle_data<int64_t>(r.x0,r.y0,r.x1,r.y1));
++        };
++        auto selected = [&](const z3::expr& a) { return model.eval(a,true).is_true(); };
++        for (const auto& w:wires_) if (w.layer==Layer::Metal1 && selected(w.active)) add_shape(w.rect);
++        for (const auto& e:entries_) if (selected(e.active))
++            for (const auto& shape:e.geometry.shapes) if (shape.layer==Layer::Metal1) add_shape(shape.rect);
++        std::vector<polygon_with_holes_data<int64_t>> polygons;
++        metal.get(polygons);
++        for (const auto& p:polygons)
++            for (auto h=begin_holes(p);h!=end_holes(p);++h)
++                if (area(*h)<=140000) return true;
++        return false;
++    }
++    void dump_m1_rectangles(const z3::model& model, int origin_shift) const {
++        auto emit = [&](const Rect& r) { std::cout << "SKY130_M1_MODEL_RECT " << r.x0-origin_shift << " " << r.y0 << " " << r.x1-origin_shift << " " << r.y1 << std::endl; };
++        for (const auto& w:wires_) if (w.layer==Layer::Metal1 && model.eval(w.active,true).is_true()) emit(w.rect);
++        for (const auto& e:entries_) if (model.eval(e.active,true).is_true())
++            for (const auto& shape:e.geometry.shapes) if (shape.layer==Layer::Metal1) emit(shape.rect);
++    }
++    // Block only this exact geometry activation assignment, allowing other
++    // routes or an additional selected conductor to fill the same opening.
++    z3::expr block_m1_assignment(const z3::model& model) const {
++        z3::expr changed=context_.bool_val(false);
++        auto add = [&](const z3::expr& a) {
++            if (a.is_true() || a.is_false()) return;
++            const bool selected=model.eval(a,true).is_true();
++            changed = changed || (selected ? !a : a);
++        };
++        for (const auto& w:wires_) if (w.layer==Layer::Metal1) add(w.active);
++        for (const auto& e:entries_) {
++            bool has_m1=false; for (const auto& shape:e.geometry.shapes) has_m1 |= shape.layer==Layer::Metal1;
++            if (has_m1) add(e.active);
++        }
++        return changed;
++    }
+     std::size_t size() const { return entries_.size(); }
+ };
+ } // namespace sky130_contact
+--- a/test/sky130_contact_registry_test.cpp
++++ b/test/sky130_contact_registry_test.cpp
+@@ -58,4 +58,17 @@
+     vr.offer_metal_wire("B",{700,340,840,660},wire,Layer::Metal2);
+     vr.add_conflicts(vs); vs.add(selected && wire); assert(vs.check()==z3::unsat);
+ 
++    // A U-shaped route closed by a contact/drop has a 265x120nm hole.
++    // Its exact previous assignment is blocked but a real selected fill is allowed.
++    Registry hole(c); z3::solver hs(c); const auto fill=c.bool_const("hole_fill");
++    hole.offer_metal_wire("A",{1655,810,2335,990},c.bool_val(true));
++    hole.offer_metal_wire("A",{1655,1110,2335,1290},c.bool_val(true));
++    hole.offer_metal_wire("A",{1655,810,1835,1290},c.bool_val(true));
++    hole.offer_metal_wire("A",{2100,460,2390,1345},c.bool_val(true));
++    hole.offer_metal_wire("A",{1835,990,2100,1110},fill);
++    hs.add(!fill); assert(hs.check()==z3::sat); auto hm=hs.get_model();
++    assert(hole.has_small_m1_hole(hm)); auto block=hole.block_m1_assignment(hm);
++    z3::solver filled(c); filled.add(block && fill);
++    assert(filled.check()==z3::sat); assert(!hole.has_small_m1_hole(filled.get_model()));
++
+ }

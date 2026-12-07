@@ -1,0 +1,15 @@
+import { candidateLibertyProjection } from '../../server/modules/acgCellgen/candidateAssembly.ts';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs/promises';
+const sha = async (p) => createHash('sha256').update(await fs.readFile(p)).digest('hex');
+const ref = async (p) => ({ path: p, sha256: await sha(p) });
+const official = '/home/duhaochen/dtco-m2-inputs/paired-common-closure-v4/flow/platforms/sky130hd/lib/sky130_fd_sc_hd__tt_025C_1v80.lib';
+const latch = '/home/duhaochen/website-trial-v1/evidence/acg-m02-latch-char-stage-v1/candidate.lib';
+const base = JSON.parse((await candidateLibertyProjection(await ref(official))).context);
+const cand = JSON.parse((await candidateLibertyProjection(await ref(latch))).context);
+const canon = (t) => { const s = t.startsWith('"') && t.endsWith('"') ? t.slice(1,-1) : t; return /^-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$/.test(s) ? String(Number(s)) : s; };
+const key = (e) => e.map(canon).join('\u0000');
+const bset = new Set(base.map(key));
+const missing = cand.filter((e) => e[0] !== 'default_operating_conditions' && !bset.has(key(e)));
+console.log('latch entries', cand.length, 'missing', missing.length);
+for (const m of missing) console.log('MISSING', JSON.stringify(m));

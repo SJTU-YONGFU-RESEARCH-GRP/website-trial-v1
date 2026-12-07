@@ -1,0 +1,844 @@
+{
+  "schemaVersion": "acg.test.native-window-policy.v1",
+  "testOnly": true,
+  "description": "Recorded actual AP/master/native-selection data for deterministic unit tests. Synthetic AP mutations are local test-only fixtures, not native generation, current OpenROAD integration, routing or qualification evidence.",
+  "recordedEvidence": {
+    "routeReceipt": "/home/duhaochen/AI-Core-Workshop/evidence/acg-combined-9t-native-window-route-v2/receipt.json",
+    "routeReceiptSha256": "546c8ec5402a9e4c0b4779224f0793cecf6e07d7ac3de57c1c42022124115062",
+    "originalGdsSha256": "8fac86273fa14e98882b47e422a6aa460bf3ff001313720be8988f84f25e07a4",
+    "originalNativeAccessSha256": "79edbbc86cb8f8d775118bf8ececd00f77a449a23ab0853b8a34c0f4e5499434"
+  },
+  "nativeSelection": {
+    "count": 1,
+    "dbuPerNm": 4,
+    "gdsDbuUm": "0.00025",
+    "globalGridNm": {
+      "xOrigin": 230,
+      "xPitch": 460,
+      "yOrigin": 170,
+      "yPitch": 340
+    },
+    "nativeM1Connectors": [
+      {
+        "net": "A",
+        "rectNm": [
+          2980,
+          1440,
+          5840,
+          1620
+        ]
+      },
+      {
+        "net": "A",
+        "rectNm": [
+          5660,
+          1440,
+          5840,
+          1620
+        ]
+      }
+    ],
+    "nativeM1Envelopes": [
+      {
+        "net": "A",
+        "rectNm": [
+          5130,
+          1060,
+          6370,
+          2000
+        ]
+      },
+      {
+        "net": "Y",
+        "rectNm": [
+          1450,
+          380,
+          2690,
+          1320
+        ]
+      }
+    ],
+    "orientation": "R0",
+    "phase": 0,
+    "qualification": "experimental-screening-only",
+    "rowOriginNm": [
+      0,
+      0
+    ],
+    "schemaVersion": "acg.sky130.access-selection.v1",
+    "top": "sky130_inverter_placement_replay",
+    "validatedSelectedCounts": {
+      "A": 1,
+      "Y": 1
+    },
+    "windows": [
+      {
+        "centerNm": [
+          5750,
+          1530
+        ],
+        "futureM2LandingNm": [
+          5620,
+          1370,
+          5880,
+          1690
+        ],
+        "futureVia1Nm": [
+          5675,
+          1455,
+          5825,
+          1605
+        ],
+        "globalYIndex": 4,
+        "m1LandingNm": [
+          5590,
+          1400,
+          5910,
+          1660
+        ],
+        "net": "A"
+      },
+      {
+        "centerNm": [
+          2070,
+          850
+        ],
+        "futureM2LandingNm": [
+          1940,
+          690,
+          2200,
+          1010
+        ],
+        "futureVia1Nm": [
+          1995,
+          775,
+          2145,
+          925
+        ],
+        "globalYIndex": 2,
+        "m1LandingNm": [
+          1910,
+          720,
+          2230,
+          980
+        ],
+        "net": "Y"
+      }
+    ],
+    "witnessUnits": "nm"
+  },
+  "masterGeometry": {
+    "name": "sky130_inverter_placement_replay",
+    "width": 6780,
+    "height": 2700,
+    "origin": [
+      0,
+      0
+    ],
+    "pins": {
+      "A": {
+        "io": "INPUT",
+        "signal": "SIGNAL",
+        "ports": [
+          [
+            [
+              "met1",
+              [
+                855,
+                1070,
+                1175,
+                1330
+              ]
+            ],
+            [
+              "met1",
+              [
+                870,
+                1330,
+                1160,
+                2155
+              ]
+            ],
+            [
+              "met1",
+              [
+                2870,
+                1365,
+                3160,
+                1410
+              ]
+            ],
+            [
+              "met1",
+              [
+                2870,
+                1410,
+                3870,
+                1440
+              ]
+            ],
+            [
+              "met1",
+              [
+                2870,
+                1440,
+                5130,
+                1620
+              ]
+            ],
+            [
+              "met1",
+              [
+                2870,
+                1620,
+                3160,
+                1945
+              ]
+            ],
+            [
+              "met1",
+              [
+                3355,
+                1370,
+                3675,
+                1410
+              ]
+            ],
+            [
+              "met1",
+              [
+                3355,
+                1620,
+                3675,
+                1630
+              ]
+            ],
+            [
+              "met1",
+              [
+                3870,
+                1355,
+                4160,
+                1440
+              ]
+            ],
+            [
+              "met1",
+              [
+                3870,
+                1620,
+                4160,
+                1655
+              ]
+            ],
+            [
+              "met1",
+              [
+                5130,
+                1060,
+                6370,
+                2000
+              ]
+            ],
+            [
+              "met2",
+              [
+                425,
+                510,
+                1425,
+                690
+              ]
+            ],
+            [
+              "met2",
+              [
+                425,
+                690,
+                605,
+                1110
+              ]
+            ],
+            [
+              "met2",
+              [
+                425,
+                1110,
+                1425,
+                1290
+              ]
+            ],
+            [
+              "met2",
+              [
+                885,
+                1040,
+                1145,
+                1110
+              ]
+            ],
+            [
+              "met2",
+              [
+                885,
+                1290,
+                1145,
+                1360
+              ]
+            ],
+            [
+              "met2",
+              [
+                1425,
+                510,
+                1605,
+                1410
+              ]
+            ],
+            [
+              "met2",
+              [
+                1425,
+                1410,
+                3385,
+                1590
+              ]
+            ],
+            [
+              "met2",
+              [
+                3385,
+                1340,
+                3645,
+                1660
+              ]
+            ]
+          ]
+        ]
+      },
+      "VDD": {
+        "io": "INOUT",
+        "signal": "POWER",
+        "ports": [
+          [
+            [
+              "met1",
+              [
+                0,
+                2630,
+                5365,
+                2770
+              ]
+            ],
+            [
+              "met1",
+              [
+                2370,
+                2040,
+                2660,
+                2630
+              ]
+            ],
+            [
+              "met1",
+              [
+                4370,
+                2040,
+                4660,
+                2630
+              ]
+            ],
+            [
+              "met1",
+              [
+                5365,
+                2455,
+                5655,
+                2845
+              ]
+            ],
+            [
+              "met1",
+              [
+                5655,
+                2630,
+                6780,
+                2770
+              ]
+            ]
+          ]
+        ]
+      },
+      "VSS": {
+        "io": "INOUT",
+        "signal": "GROUND",
+        "ports": [
+          [
+            [
+              "met1",
+              [
+                0,
+                -70,
+                5365,
+                70
+              ]
+            ],
+            [
+              "met1",
+              [
+                370,
+                70,
+                660,
+                660
+              ]
+            ],
+            [
+              "met1",
+              [
+                5365,
+                -145,
+                5655,
+                245
+              ]
+            ],
+            [
+              "met1",
+              [
+                5655,
+                -70,
+                6780,
+                70
+              ]
+            ]
+          ]
+        ]
+      },
+      "Y": {
+        "io": "OUTPUT",
+        "signal": "SIGNAL",
+        "ports": [
+          [
+            [
+              "met1",
+              [
+                1370,
+                730,
+                2690,
+                810
+              ]
+            ],
+            [
+              "met1",
+              [
+                1370,
+                810,
+                2855,
+                990
+              ]
+            ],
+            [
+              "met1",
+              [
+                1370,
+                990,
+                2690,
+                1045
+              ]
+            ],
+            [
+              "met1",
+              [
+                1450,
+                380,
+                2690,
+                730
+              ]
+            ],
+            [
+              "met1",
+              [
+                1450,
+                1045,
+                2690,
+                1320
+              ]
+            ],
+            [
+              "met1",
+              [
+                2855,
+                770,
+                3175,
+                1030
+              ]
+            ],
+            [
+              "met1",
+              [
+                3370,
+                1955,
+                3660,
+                2010
+              ]
+            ],
+            [
+              "met1",
+              [
+                3370,
+                2010,
+                3855,
+                2190
+              ]
+            ],
+            [
+              "met1",
+              [
+                3370,
+                2190,
+                3660,
+                2245
+              ]
+            ],
+            [
+              "met1",
+              [
+                3855,
+                1970,
+                4175,
+                2230
+              ]
+            ],
+            [
+              "met2",
+              [
+                2885,
+                740,
+                3145,
+                990
+              ]
+            ],
+            [
+              "met2",
+              [
+                2885,
+                990,
+                3145,
+                1060
+              ]
+            ],
+            [
+              "met2",
+              [
+                3145,
+                810,
+                4425,
+                990
+              ]
+            ],
+            [
+              "met2",
+              [
+                3885,
+                1940,
+                4145,
+                2010
+              ]
+            ],
+            [
+              "met2",
+              [
+                3885,
+                2010,
+                4145,
+                2260
+              ]
+            ],
+            [
+              "met2",
+              [
+                4145,
+                2010,
+                4605,
+                2190
+              ]
+            ],
+            [
+              "met2",
+              [
+                4425,
+                810,
+                4605,
+                2010
+              ]
+            ]
+          ]
+        ]
+      }
+    },
+    "obs": []
+  },
+  "recordedPins": [
+    {
+      "pin": "A",
+      "actual": [
+        {
+          "id": 1,
+          "point": [
+            5290,
+            1190
+          ],
+          "layer": "met1",
+          "directions": [
+            "UP"
+          ],
+          "lowType": "OnGrid",
+          "highType": "OnGrid",
+          "globalNm": [
+            9890,
+            4590
+          ]
+        },
+        {
+          "id": 2,
+          "point": [
+            5290,
+            1530
+          ],
+          "layer": "met1",
+          "directions": [
+            "UP"
+          ],
+          "lowType": "OnGrid",
+          "highType": "OnGrid",
+          "globalNm": [
+            9890,
+            4930
+          ]
+        },
+        {
+          "id": 3,
+          "point": [
+            5290,
+            1870
+          ],
+          "layer": "met1",
+          "directions": [
+            "UP"
+          ],
+          "lowType": "OnGrid",
+          "highType": "OnGrid",
+          "globalNm": [
+            9890,
+            5270
+          ]
+        },
+        {
+          "id": 4,
+          "point": [
+            5750,
+            1190
+          ],
+          "layer": "met1",
+          "directions": [
+            "UP"
+          ],
+          "lowType": "OnGrid",
+          "highType": "OnGrid",
+          "globalNm": [
+            10350,
+            4590
+          ]
+        },
+        {
+          "id": 5,
+          "point": [
+            5750,
+            1530
+          ],
+          "layer": "met1",
+          "directions": [
+            "UP"
+          ],
+          "lowType": "OnGrid",
+          "highType": "OnGrid",
+          "globalNm": [
+            10350,
+            4930
+          ]
+        },
+        {
+          "id": 6,
+          "point": [
+            5750,
+            1870
+          ],
+          "layer": "met1",
+          "directions": [
+            "UP"
+          ],
+          "lowType": "OnGrid",
+          "highType": "OnGrid",
+          "globalNm": [
+            10350,
+            5270
+          ]
+        },
+        {
+          "id": 7,
+          "point": [
+            6210,
+            1190
+          ],
+          "layer": "met1",
+          "directions": [
+            "UP"
+          ],
+          "lowType": "OnGrid",
+          "highType": "OnGrid",
+          "globalNm": [
+            10810,
+            4590
+          ]
+        },
+        {
+          "id": 8,
+          "point": [
+            6210,
+            1530
+          ],
+          "layer": "met1",
+          "directions": [
+            "UP"
+          ],
+          "lowType": "OnGrid",
+          "highType": "OnGrid",
+          "globalNm": [
+            10810,
+            4930
+          ]
+        },
+        {
+          "id": 9,
+          "point": [
+            6210,
+            1870
+          ],
+          "layer": "met1",
+          "directions": [
+            "UP"
+          ],
+          "lowType": "OnGrid",
+          "highType": "OnGrid",
+          "globalNm": [
+            10810,
+            5270
+          ]
+        }
+      ]
+    },
+    {
+      "pin": "Y",
+      "actual": [
+        {
+          "id": 10,
+          "point": [
+            2070,
+            510
+          ],
+          "layer": "met1",
+          "directions": [
+            "UP"
+          ],
+          "lowType": "OnGrid",
+          "highType": "OnGrid",
+          "globalNm": [
+            6670,
+            3910
+          ]
+        },
+        {
+          "id": 11,
+          "point": [
+            2070,
+            850
+          ],
+          "layer": "met1",
+          "directions": [
+            "UP"
+          ],
+          "lowType": "OnGrid",
+          "highType": "OnGrid",
+          "globalNm": [
+            6670,
+            4250
+          ]
+        },
+        {
+          "id": 12,
+          "point": [
+            2530,
+            510
+          ],
+          "layer": "met1",
+          "directions": [
+            "UP"
+          ],
+          "lowType": "OnGrid",
+          "highType": "OnGrid",
+          "globalNm": [
+            7130,
+            3910
+          ]
+        },
+        {
+          "id": 13,
+          "point": [
+            2530,
+            850
+          ],
+          "layer": "met1",
+          "directions": [
+            "UP"
+          ],
+          "lowType": "OnGrid",
+          "highType": "OnGrid",
+          "globalNm": [
+            7130,
+            4250
+          ]
+        },
+        {
+          "id": 14,
+          "point": [
+            2990,
+            1020
+          ],
+          "layer": "met2",
+          "directions": [
+            "SOUTH",
+            "EAST",
+            "WEST",
+            "UP"
+          ],
+          "lowType": "OnGrid",
+          "highType": "OnGrid",
+          "globalNm": [
+            7590,
+            4420
+          ]
+        }
+      ]
+    }
+  ],
+  "testOnlyConfig": {
+    "tech": "sky130",
+    "track_num": 9,
+    "experimental_sky130_contact_plan": true,
+    "experimental_sky130_access": {
+      "count": 1,
+      "phase": 0,
+      "rowXNm": 0,
+      "rowYNm": 0,
+      "orientation": "R0"
+    }
+  }
+}

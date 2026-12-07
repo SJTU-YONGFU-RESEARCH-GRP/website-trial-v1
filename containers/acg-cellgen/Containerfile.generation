@@ -1,0 +1,13 @@
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+USER 0:0
+COPY gdstk.whl numpy.whl /tmp/wheels/
+RUN echo '3b49ff5e43764783d2053b129fe1eac152910e2d062dfc2fd2408c9b91a043d5  /tmp/wheels/gdstk.whl' | sha256sum -c - && \
+    echo 'ffa75af20b44f8dba823498024771d5ac50620e6915abac414251bd971b4529f  /tmp/wheels/numpy.whl' | sha256sum -c - && \
+    mkdir -p /opt/acg/python && python3 -c 'import zipfile; [zipfile.ZipFile(p).extractall("/opt/acg/python") for p in ("/tmp/wheels/numpy.whl", "/tmp/wheels/gdstk.whl")]' && \
+    PYTHONPATH=/opt/acg/python python3 -c 'import gdstk,numpy; assert gdstk.__version__ == "0.9.61" and numpy.__version__ == "1.26.4"' && \
+    rm -rf /tmp/wheels
+ENV PYTHONPATH=/opt/acg/python OPENBLAS_NUM_THREADS=1
+# The frozen generator discovers its fallback script by searching ancestors of cwd.
+WORKDIR /src/proj/autocellgen-MR
+USER 65534:65534

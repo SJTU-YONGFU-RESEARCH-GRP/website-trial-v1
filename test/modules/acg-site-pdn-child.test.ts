@@ -1,0 +1,46 @@
+import {randomUUID} from 'node:crypto';
+import {afterEach,expect,it} from 'vitest';
+import {createCandidatePreparationFixture} from './acg-candidate-preparation-fixture.ts';
+import {reserveSitePdnChild} from '../../server/modules/acgCellgen/sitePdnChild.ts';
+import {enqueuePipelineChild} from '../../server/modules/dtco/preparedModuleJob.ts';
+const fixtures:Array<Awaited<ReturnType<typeof createCandidatePreparationFixture>>>=[];
+afterEach(async()=>{for(const f of fixtures.splice(0))await f.cleanup();});
+it('binds one child to the active owner claim and rejects changed inputs or a changed fence',async()=>{
+ const f=await createCandidatePreparationFixture();fixtures.push(f);const {repos,storage,owner}=f,db=repos.database.sqlite,id=randomUUID(),q=randomUUID(),now=new Date().toISOString();
+ db.prepare("INSERT INTO acg_candidate_preparations(id,owner_id,request_key,request_json,snapshot_json,snapshot_sha256,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'constructed',?,?)").run(id,owner,'req','{}','{}','0'.repeat(64),now,now);
+ db.prepare("INSERT INTO acg_candidate_qualification(id,candidate_id,owner_id,request_key,status,claim_token,claim_fence,created_at,updated_at) VALUES(?,?,?,?,'checking',?,?,?,?)").run(q,id,owner,'qual','claim','generation',now,now);
+ db.prepare('UPDATE worker_fence_generation SET token=? WHERE id=1').run('generation');
+ const ref={path:'/fixed/source',sha256:'a'.repeat(64)},input={source:ref,closure:[ref],inputs:{tech:ref}};
+ const child=reserveSitePdnChild(repos,storage,owner,q,'claim','generation','reference','fixture',input);
+ expect(reserveSitePdnChild(repos,storage,owner,q,'claim','generation','reference','fixture',input)).toBe(child);
+ expect(()=>reserveSitePdnChild(repos,storage,owner,q,'claim','generation','reference','fixture',{...input,inputs:{tech:{...ref,sha256:'b'.repeat(64)}}})).toThrow('input changed');
+ db.prepare('UPDATE worker_fence_generation SET token=? WHERE id=1').run('replacement');
+ expect(()=>reserveSitePdnChild(repos,storage,owner,q,'claim','generation','reference','fixture',input)).toThrow('claim changed');
+ expect(()=>enqueuePipelineChild(repos,child)).toThrow('authorization changed');
+ db.prepare("UPDATE acg_candidate_qualification SET claim_token=?,claim_fence=? WHERE id=?").run('claim2','replacement',q);
+ db.prepare("UPDATE jobs SET status='running' WHERE id=?").run(child);
+ expect(()=>reserveSitePdnChild(repos,storage,owner,q,'claim2','replacement','reference','fixture',input)).toThrow('still active');
+ db.prepare("UPDATE jobs SET status='cancelled' WHERE id=?").run(child);
+ const retry=reserveSitePdnChild(repos,storage,owner,q,'claim2','replacement','reference','fixture',input);
+ expect(retry).not.toBe(child);
+ expect(db.prepare('SELECT count(*) AS n FROM acg_qualification_site_pdn_children').get()).toEqual({n:2});
+});
+
+it('materializes registry only from owned successful platform artifacts',async()=>{
+ const {mkdir,writeFile,readFile}=await import('node:fs/promises');const path=await import('node:path');
+ const {JobRunner}=await import('../../server/worker/runner.ts');const {ModuleRegistry}=await import('../../server/app/modules/registry.ts');const {SafeProcessRunner}=await import('../../server/app/process/safeProcess.ts');
+ const {materializeSitePdnRegistry,materializeSitePdnMeasurementRequest}=await import('../../server/modules/acgCellgen/sitePdnResult.ts');
+ const f=await createCandidatePreparationFixture();fixtures.push(f);const {repos,storage,owner}=f,db=repos.database.sqlite,id=randomUUID(),q=randomUUID(),now=new Date().toISOString();
+ db.prepare("INSERT INTO acg_candidate_preparations(id,owner_id,request_key,request_json,snapshot_json,snapshot_sha256,status,created_at,updated_at) VALUES(?,?,?,?,?,?,'constructed',?,?)").run(id,owner,'req2','{}','{}','0'.repeat(64),now,now);
+ db.prepare("INSERT INTO acg_candidate_qualification(id,candidate_id,owner_id,request_key,status,claim_token,claim_fence,created_at,updated_at) VALUES(?,?,?,?,'checking',?,?,?,?)").run(q,id,owner,'qual2','claim','generation',now,now);db.prepare('UPDATE worker_fence_generation SET token=? WHERE id=1').run('generation');
+ const ref={path:'/fixed/source',sha256:'a'.repeat(64)},input={source:ref,closure:[ref],inputs:{tech:ref}},base={technologyLef:ref,selectedLef:ref,commonGds:ref,policy:{orientations:['R0']},selectedMasters:['cell']};
+ const publish=async(kind:'fixture'|'measurement',value:unknown)=>{const jobId=reserveSitePdnChild(repos,storage,owner,q,'claim','generation','reference',kind,input);const root=await storage.createWorkspace(jobId);const rel=`output/site-pdn/${kind}.json`;await mkdir(path.join(root,'output','site-pdn'),{recursive:true});await writeFile(path.join(root,rel),JSON.stringify(value));db.prepare("UPDATE jobs SET status='running' WHERE id=?").run(jobId);const job=repos.jobs.get(jobId)!;const runner=new JobRunner(repos,new ModuleRegistry(),storage,new SafeProcessRunner());await runner['publish'](job,{title:'fixture',summary:{},data:{},artifactRoles:['site-pdn-'+kind],parserId:'acg-site-pdn',parserVersion:'1'},[{role:'site-pdn-'+kind,relativePath:rel,mediaType:'application/json',required:true,publish:false}],root,()=>{});return jobId;};
+ const fixture=await publish('fixture',{schemaVersion:'acg.common-site-pdn.v1',observedInstances:[{master:'cell'}],nativePdnShapes:[]});
+ const closure=['common_site_pdn.py','support_role_resolver.py','research_site_pdn_geometry_v1.py','research_site_pdn_measure_v1.py'].map(n=>({...ref,path:'/fixed/'+n}));
+ const measurementRequest=await materializeSitePdnMeasurementRequest(repos,storage,owner,q,'claim','generation','reference',base,closure);expect(JSON.parse(await readFile(measurementRequest.path,'utf8')).selectedMasters).toEqual(['cell']);
+ await expect(materializeSitePdnRegistry(repos,storage,owner,q,'claim','generation','reference',base)).rejects.toThrow('Missing bound');
+ await publish('measurement',{schemaVersion:'acg.site-pdn-selected-measurement.v1',status:'PRE_RUN_RAIL_SITE_GEOMETRY_MEASURED'});
+ const result=await materializeSitePdnRegistry(repos,storage,owner,q,'claim','generation','reference',base);expect(JSON.parse(await readFile(result.registryRef.path,'utf8')).records).toHaveLength(1);
+ const artifact=repos.artifacts.listJob(fixture)[0]!;await writeFile(storage.resolve(artifact.relativePath),'tampered');
+ await expect(materializeSitePdnRegistry(repos,storage,owner,q,'claim','generation','reference',base)).rejects.toThrow();
+});

@@ -1,0 +1,44 @@
+--- a/src/Router.cpp
++++ b/src/Router.cpp
+@@ -5172,6 +5172,33 @@
+ 					// Diffusion pins reuse the S/D V0 emitted by the complete-route
+ 					// projection below; only a gate pin needs this poly V0.
+ 					if (selected_is_gate) {
++                        // SKY130 gate access: a real poly -> licon -> LI -> mcon -> M1
++                        // stack. Only the selected, verified bare-poly terminal is
++                        // handled here; S/D and other V0 sites remain separate work.
++                        if (tech_upper == "SKY130") {
++                            const bool real_gate = gate_col >= 0 && gate_col < num_gate && x % 2 == 1 &&
++                                (place_sol.nmos[gate_col].gate == net_name || place_sol.pmos[gate_col].gate == net_name);
++                            const int n_top = real_gate ? active_unit + active_height_from_trans(place_sol.nmos[gate_col]) : 0;
++                            const int p_bot = real_gate ? cell_height - active_unit - active_height_from_trans(place_sol.pmos[gate_col]) : 0;
++                            if (!real_gate || cy - 165 < n_top || cy + 165 > p_bot) {
++                                std::cerr << "GDS projection error: SKY130 gate licon overlaps diffusion" << std::endl;
++                                gds_projection_pass = false;
++                            } else {
++                                auto stack_box = [&](int layer, int datatype, int half) {
++                                    out << "BOUNDARY;\nLAYER " << layer << ";\nDATATYPE " << datatype << ";\nXY 5;\n";
++                                    out << " X: " << gds_x4(cx-half) << "; Y: " << (cy-half)*4 << ";\n";
++                                    out << " X: " << gds_x4(cx+half) << "; Y: " << (cy-half)*4 << ";\n";
++                                    out << " X: " << gds_x4(cx+half) << "; Y: " << (cy+half)*4 << ";\n";
++                                    out << " X: " << gds_x4(cx-half) << "; Y: " << (cy+half)*4 << ";\n";
++                                    out << " X: " << gds_x4(cx-half) << "; Y: " << (cy-half)*4 << ";\nENDEL;\n";
++                                };
++                                stack_box(66, 20, 165); // poly encloses licon by 0.08um
++                                stack_box(66, 44, 85);  // 0.17um licon
++                                stack_box(67, 20, 165); // LI encloses licon by 0.08um
++                                stack_box(67, 44, 85);  // 0.17um mcon
++                                stack_box(68, 20, 145); // M1 encloses mcon by 0.06um
++                            }
++                        } else {
+ 					out << "BOUNDARY;" << std::endl;
+ 					out << "LAYER " << static_cast<int>(LAYER::V0) << ";" << std::endl;
+ 					out << "DATATYPE " << static_cast<int>(LAYER::V0_DT) << ";" << std::endl;
+@@ -5183,6 +5210,7 @@
+ 					out << " X: " << gds_x4((cx - v0_width / 2)) << ";		 Y: " << (cy + v0_width / 2) * 4 << ";" << std::endl;
+ 					out << "ENDEL;" << std::endl << std::endl;
+ 					if (is_gate_pin_v0(y, x)) draw_gate_patch_at_v0(cx, cy);
++                        }
+ 					}
+ 
+ 					// Pad base height: just cover the V0 (the V0 sits at the OD gap

@@ -1,0 +1,49 @@
+--- a/src/Router.cpp
++++ b/src/Router.cpp
+@@ -2682,6 +2682,9 @@
+             }
+             for (int y=0;y<track_num;++y) for (int x=0;x<col_size;++x) {
+                 const int cx=layout_center_x_nm_for_grid_pin(x,pitch), cy=height-trackpitch*(y+1);
++                // Register each emitted M1 vertex as well as edges: a
++                // disconnected or endpoint vertex is real physical metal.
++                registry.offer_metal_wire(net,{cx-half,cy-half,cx+half,cy+half},metal_grid[idx(x,y,0,ni)]==1);
+                 auto via=plan_via1(net,cx,cy);
+                 const Sky130PlanKey vk{net,x,y};
+                 if (registry.offer_via(opt,"via:"+net+":"+std::to_string(x)+":"+std::to_string(y),via,via_grid[i_idx(x,y,0,ni)]==1))
+@@ -5537,6 +5540,24 @@
+ 			for (const auto& point : component_points) {
+ 				const int cy = track_y[point.y];
+ 				const int cx = layout_center_x_nm_for_grid_pin(point.x, gate_pitch);
++                if (setting.experimental_sky130_contact_plan && metal_layer_index==0) {
++                    // Emit exactly the vertex/edge rectangles registered in the
++                    // solver, avoiding self-intersecting contour reconstruction.
++                    const int half=m1_width/2+m1_v0_ex;
++                    auto emit_rect=[&](int x0,int y0,int x1,int y1) {
++                        out << "BOUNDARY;\nLAYER " << static_cast<int>(LAYER::M1) << ";\nDATATYPE " << static_cast<int>(LAYER::M1_DT) << ";\nXY 5;\n X: " << gds_x4(x0) << "; Y: " << y0*4 << ";\n X: " << gds_x4(x1) << "; Y: " << y0*4 << ";\n X: " << gds_x4(x1) << "; Y: " << y1*4 << ";\n X: " << gds_x4(x0) << "; Y: " << y1*4 << ";\n X: " << gds_x4(x0) << "; Y: " << y0*4 << ";\nENDEL;\n";
++                    };
++                    emit_rect(cx-half,cy-half,cx+half,cy+half);
++                    if (point.x<col_size-1 && route_ref->hor_grid[0][point.y][point.x]) {
++                        const int nx=layout_center_x_nm_for_grid_pin(point.x+1,gate_pitch);
++                        emit_rect(cx-half,cy-half,nx+half,cy+half);
++                    }
++                    if (point.y<row_size-1 && route_ref->ver_grid[0][point.y][point.x]) {
++                        const int ny=track_y[point.y+1];
++                        emit_rect(cx-half,ny-half,cx+half,cy+half);
++                    }
++                    continue;
++                }
+ 
+ 				out << "BOUNDARY;" << std::endl;
+ 				out << "LAYER " << layer_number << ";" << std::endl;
+@@ -6006,7 +6027,10 @@
+ 
+ 						// Find connected components
+ 						DFS_Metal(route, component_points, y, x, explored, 0);
+-						
++                        if (setting.experimental_sky130_contact_plan) {
++                            draw_metal_component_fallback(static_cast<int>(LAYER::M1), 0, route, component_points, net_name);
++                            continue;
++                        }
+ 						// Find boundary points
+ 						std::vector<std::tuple<Point, bool, bool, bool, bool>> boundary_points;
+ 						for (auto& point : component_points) {

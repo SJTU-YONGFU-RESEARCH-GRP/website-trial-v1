@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "acg.overlay.inventory.v1",
+  "description": "Second separately pinned SKY130 open-PDK PV overlay; not a production or signoff certificate.",
+  "baseSourceArchiveSha256": "5a9b63b57a9f67d038308ad57fc9009ac9c0968497c30d4046e9278e5c99b840",
+  "assets": [
+    {
+      "path": "scripts/acg_cellgen/patches/sky130_backend.patch",
+      "sha256": "730fea0acaeef940fc0c9e8c26407b593bc884ec16a917e19182b83df10f617d",
+      "role": "patch"
+    },
+    {
+      "path": "scripts/acg_cellgen/pv_sky130.py",
+      "sha256": "f220c9c5d9da3fa3a8fb22f98f025a6fbfa74de85714f1f21849aadb7311ae1e",
+      "role": "runtime-driver"
+    },
+    {
+      "path": "scripts/acg_cellgen/decks/check_single_top.rb",
+      "sha256": "ee9a8a539e4422f92f5f7c96f7c9c6d85cc3ecedd8cb6c1e5437a22d25e55b12",
+      "role": "runtime-top-check"
+    },
+    {
+      "path": "scripts/acg_cellgen/decks/sky130A-feol.lydrc",
+      "sha256": "efa5c6c99d43d7311219f4ca62e8ae27d726f816aa967941eac5dffe4d0b7f30",
+      "role": "feol-deck"
+    }
+  ],
+  "patchPreimages": [
+    {
+      "path": "proj/autocellgen-MR/scripts/pv/backends/base.py",
+      "sha256": "cfbd0dc673be076545520e5ebe0e2f441e2784f4793a1198bae789ca6e4255cf"
+    },
+    {
+      "path": "proj/autocellgen-MR/scripts/pv/backends/sky130.py",
+      "sha256": "42d4f5a0f85f08926ab19e6a3eaf576de4c81f750455fd616e3b577570001657"
+    },
+    {
+      "path": "proj/autocellgen-MR/scripts/pv/run_pv.py",
+      "sha256": "93fa3ce870def634e239fd5004372011f82affc6773dd746bf64780827a4051a"
+    }
+  ],
+  "externalRequirements": [
+    "administrator-controlled SKY130 profile with pinned FEOL deck",
+    "SKY130 PDK",
+    "remaining DRC and LVS decks"
+  ]
+}

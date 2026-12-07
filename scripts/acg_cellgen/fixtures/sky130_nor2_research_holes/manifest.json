@@ -1,0 +1,118 @@
+{
+  "mode": "routed",
+  "schema_version": 1,
+  "technology": "sky130",
+  "terminals": [
+    {
+      "expected_net": "A",
+      "id": "r0:shared:gate:0",
+      "kind": "GateRun",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 0.645,
+        "y": 1.175
+      }
+    },
+    {
+      "expected_net": "B",
+      "id": "r0:shared:gate:1",
+      "kind": "GateRun",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 2.245,
+        "y": 1.175
+      }
+    },
+    {
+      "expected_net": "VDD",
+      "id": "r0:p:diff:0",
+      "kind": "PowerRail",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 0.245,
+        "y": 2.7
+      }
+    },
+    {
+      "expected_net": "net_1",
+      "id": "r0:p:diff:1",
+      "kind": "DiffusionComponent",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 1.045,
+        "y": 2.1
+      }
+    },
+    {
+      "expected_net": "Y",
+      "id": "r0:p:diff:2",
+      "kind": "DiffusionComponent",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 2.645,
+        "y": 2.1
+      }
+    },
+    {
+      "expected_net": "net_1",
+      "id": "r0:p:diff:3",
+      "kind": "DiffusionComponent",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 1.845,
+        "y": 2.1
+      }
+    },
+    {
+      "expected_net": "VSS",
+      "id": "r0:n:diff:0",
+      "kind": "PowerRail",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 0.245,
+        "y": 0.0
+      }
+    },
+    {
+      "expected_net": "Y",
+      "id": "r0:n:diff:1",
+      "kind": "DiffusionComponent",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 1.045,
+        "y": 0.9
+      }
+    },
+    {
+      "expected_net": "VSS",
+      "id": "r0:n:diff:2",
+      "kind": "PowerRail",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 2.645,
+        "y": 0.0
+      }
+    },
+    {
+      "expected_net": "Y",
+      "id": "r0:n:diff:3",
+      "kind": "DiffusionComponent",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 1.845,
+        "y": 0.9
+      }
+    }
+  ],
+  "topcell": "sky130_fd_sc_hd__nor2_1_w3_0_disp1"
+}

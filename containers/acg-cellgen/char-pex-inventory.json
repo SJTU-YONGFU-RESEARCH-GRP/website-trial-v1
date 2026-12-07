@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "acg.overlay.inventory.v1",
+  "status": "observed-only; not a locked or built overlay",
+  "baseSourceArchiveSha256": "5a9b63b57a9f67d038308ad57fc9009ac9c0968497c30d4046e9278e5c99b840",
+  "assets": [
+    {"path":"scripts/acg_cellgen/char_bridge.py","sha256":"d2677983dca1a9845aaff76f5ebefc8ff2b1f9fdf618b215837f591f8a91b42a","role":"characterization-driver"},
+    {"path":"scripts/acg_cellgen/test_char_bridge.py","sha256":"802cc3cadc9ead5391f79e63e0f6f3cd6c80c35909b2365cd2dc3cb0f2553108","role":"test"},
+    {"path":"scripts/acg_cellgen/pex_kpex.py","sha256":"5dbe8943db59927850ecdefa84499a6ac92a539d380610bb11be8790fb22fe20","role":"pex-driver"},
+    {"path":"scripts/acg_cellgen/test_pex_kpex.py","sha256":"acbe0e7d63f046a6a1b3be8a2ce12f8e24c715756c43d8c9e45f547439045e9a","role":"test"},
+    {"path":"scripts/acg_cellgen/pex_runtime.md","sha256":"e70df03e8867bea8a36e9f97cdfd9f5b34a9ffb610a1255a701d90fc2ff97ebf","role":"runtime-documentation"}
+  ],
+  "externalRequirements": ["Separate Python 3.12 environment with klayout-pex 0.6.5 and klayout 0.30.5", "LibCharX Python 3.9.25 environment and native characterization tools", "locked PDK, model and runtime inputs"],
+  "notes": "Owner-reported working files at inventory time; changes require a new explicit manifest and verification. This inventory does not install dependencies or certify native execution."
+}

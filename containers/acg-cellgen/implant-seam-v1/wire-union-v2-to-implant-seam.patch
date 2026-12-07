@@ -1,0 +1,191 @@
+--- a/src/Router.cpp
++++ b/src/Router.cpp
+@@ -3862,7 +3862,7 @@
+                     if (attempt_result!=z3::sat || !setting.experimental_sky130_contact_plan) break;
+                     if (!m1_registry) throw std::runtime_error("missing SKY130 M1 geometry registry");
+                     const auto model=opt_holder->get_model();
+-                    if (!m1_registry->has_small_metal_hole(model,sky130_contact::Layer::Metal1) && !m1_registry->has_small_metal_hole(model,sky130_contact::Layer::Metal2)) {
++                    if (!m1_registry->has_small_metal_hole(model,sky130_contact::Layer::Metal1) && !m1_registry->has_small_metal_hole(model,sky130_contact::Layer::Metal2) && !m1_registry->has_narrow_straight_gap(model,sky130_contact::Layer::Metal1) && !m1_registry->has_narrow_straight_gap(model,sky130_contact::Layer::Metal2)) {
+                         std::cout << "SKY130_M1_HOLE_CHECK pass attempts=" << union_attempt+1 << std::endl;
+                         if (std::getenv("SKY130_DUMP_M1_MODEL")) {
+                             const auto b=compute_gds_cell_x_bounds(place_sol,DESIGN_RULE::GATE_PITCH,DESIGN_RULE::GATE_WIDTH,DESIGN_RULE::MIN_ACTIVE_HEIGHT,DESIGN_RULE::ACTIVE_UNIT);
+--- a/include/Sky130GeometryPlan.h
++++ b/include/Sky130GeometryPlan.h
+@@ -32,7 +32,7 @@
+ }
+ inline std::optional<PlannedContact> plan_gate_contact(
+     const std::string& net, int cx, int track_y, int lower_od_top, int upper_od_bottom) {
+-    if (upper_od_bottom <= lower_od_top || (upper_od_bottom+lower_od_top) % 2) return std::nullopt;
++    if (upper_od_bottom <= lower_od_top) return std::nullopt;
+     // Highest manufacturing-grid position preserving 235 nm contact-to-OD clearance.
+     const int cy = ((upper_od_bottom-320)/5)*5;
+     if (cy-320 < lower_od_top) return std::nullopt;
+--- a/include/Sky130BodyTapPlan.h
++++ b/include/Sky130BodyTapPlan.h
+@@ -14,14 +14,16 @@
+     // the body LICON to a separate MCON at the associated supply rail.
+     // In the 7-track profile shift the upper active tap toward its rail;
+     // its LI drop and rail MCON remain fixed, preserving the real connection.
+-    const int shift = !p_type && height==2100 ? 110 : 0;
++    const int shift = !p_type && height==2100 ? 145 : 0;
+     auto up=[&](Rect r) { r.y0+=shift; r.y1+=shift; return r; };
+     const Rect tap=up(rr(-205,320,205,845));
+-    const Rect implant=up(rr(-330,195,330,970));
++    Rect implant=up(rr(-330,195,330,970));
++    // Matching mirrored 7T rows share the upper n-tap implant at the seam.
++    if (!p_type && height==2100) implant.y1=height;
+     const Rect lic=up(rr(-85,555,85,725));
+-    const Rect li=rr(-165,15,165,805);
+-    const Rect mcon=rr(-85,15,85,185);
+-    const Rect m1=rr(-145,-45,145,245);
++    const Rect li=rr(-165,-165,165,805);
++    const Rect mcon=rr(-85,-85,85,85);
++    const Rect m1=rr(-145,-145,145,245);
+     Candidate c{p_type?"VSS":"VDD",SiteKind::BodyTap,cx,(p_type?640:height-640)+shift,
+         {{Layer::Diffusion,tap},{Layer::Licon,lic},{Layer::LocalInterconnect,li},
+          {Layer::Mcon,mcon},{Layer::Metal1,m1}}};
+--- a/include/Sky130ContactRegistry.h
++++ b/include/Sky130ContactRegistry.h
+@@ -97,6 +97,19 @@
+                     std::cout << "SKY130_CANDIDATE_CONFLICT " << entries_[i].id << " " << entries_[j].id << std::endl;
+                     solver.add(!(entries_[i].active && entries_[j].active));
+                 }
++        // The selected route rectangles themselves can violate spacing even
++        // when every contact/via is legal. Compare exact emitted geometry;
++        // keep the cheap axis bound ahead of the Euclidean distance test.
++        for (std::size_t i=0; i<wires_.size(); ++i) for (std::size_t j=i+1; j<wires_.size(); ++j) {
++            const auto& a=wires_[i]; const auto& b=wires_[j];
++            if (a.layer!=b.layer || a.net==b.net) continue;
++            const int gap=same_layer_clearance(a.layer);
++            if (static_cast<std::int64_t>(a.rect.x1)+gap<=b.rect.x0 ||
++                static_cast<std::int64_t>(b.rect.x1)+gap<=a.rect.x0 ||
++                static_cast<std::int64_t>(a.rect.y1)+gap<=b.rect.y0 ||
++                static_cast<std::int64_t>(b.rect.y1)+gap<=a.rect.y0) continue;
++            if (clearance_conflict(a.rect,b.rect,gap)) solver.add(!(a.active && b.active));
++        }
+         for (const auto& e : entries_) for (const auto& w : wires_) {
+             for (const auto& shape : e.geometry.shapes) {
+                 if (shape.layer != w.layer) continue;
+@@ -143,6 +156,48 @@
+                 if (area(*h)<=140000) return true;
+         return false;
+     }
++    // Detect open, straight-sided sub-140 nm gaps in the selected physical
++    // metal union. This bounded check complements, but does not replace, the
++    // full deck's Euclidean m1.2/m2.2 checks (especially corner geometry).
++    bool has_narrow_straight_gap(const z3::model& model, Layer layer) const {
++        using namespace boost::polygon;
++        using namespace boost::polygon::operators;
++        polygon_set_data<int64_t> metal;
++        auto add=[&](const Rect& r) { metal.insert(rectangle_data<int64_t>(r.x0,r.y0,r.x1,r.y1)); };
++        for (const auto& w:wires_) if (w.layer==layer && model.eval(w.active,true).is_true()) add(w.rect);
++        for (const auto& e:entries_) if (model.eval(e.active,true).is_true())
++            for (const auto& shape:e.geometry.shapes) if (shape.layer==layer) add(shape.rect);
++        std::vector<polygon_with_holes_data<int64_t>> polygons; metal.get(polygons);
++        struct Edge { int64_t x0,y0,x1,y1; }; std::vector<Edge> edges;
++        auto collect=[&](const auto& poly) {
++            std::vector<point_data<int64_t>> pts(begin_points(poly),end_points(poly));
++            if (pts.size()<2) return;
++            for (std::size_t i=0;i<pts.size();++i) {
++                const auto& a=pts[i]; const auto& b=pts[(i+1)%pts.size()];
++                if (x(a)!=x(b) || y(a)!=y(b)) edges.push_back({x(a),y(a),x(b),y(b)});
++            }
++        };
++        for (const auto& p:polygons) { collect(p); for (auto h=begin_holes(p);h!=end_holes(p);++h) collect(*h); }
++        for (std::size_t i=0;i<edges.size();++i) for (std::size_t j=i+1;j<edges.size();++j) {
++            const auto& a=edges[i]; const auto& b=edges[j];
++            int64_t x0,x1,y0,y1;
++            if (a.y0==a.y1 && b.y0==b.y1 && (a.x1-a.x0)*(b.x1-b.x0)<0) {
++                y0=std::min(a.y0,b.y0); y1=std::max(a.y0,b.y0);
++                x0=std::max(std::min(a.x0,a.x1),std::min(b.x0,b.x1));
++                x1=std::min(std::max(a.x0,a.x1),std::max(b.x0,b.x1));
++                if (y1-y0<=0 || y1-y0>=140 || x0>=x1) continue;
++            } else if (a.x0==a.x1 && b.x0==b.x1 && (a.y1-a.y0)*(b.y1-b.y0)<0) {
++                x0=std::min(a.x0,b.x0); x1=std::max(a.x0,b.x0);
++                y0=std::max(std::min(a.y0,a.y1),std::min(b.y0,b.y1));
++                y1=std::min(std::max(a.y0,a.y1),std::max(b.y0,b.y1));
++                if (x1-x0<=0 || x1-x0>=140 || y0>=y1) continue;
++            } else continue;
++            auto between=metal; between &= rectangle_data<int64_t>(x0,y0,x1,y1);
++            std::vector<polygon_with_holes_data<int64_t>> overlap; between.get(overlap);
++            if (overlap.empty()) return true;
++        }
++        return false;
++    }
+     void dump_metal_rectangles(const z3::model& model, int origin_shift, Layer layer) const {
+         auto emit = [&](const Rect& r) { std::cout << (layer==Layer::Metal1 ? "SKY130_M1_MODEL_RECT " : "SKY130_M2_MODEL_RECT ") << r.x0-origin_shift << " " << r.y0 << " " << r.x1-origin_shift << " " << r.y1 << std::endl; };
+         for (const auto& w:wires_) if (w.layer==layer && model.eval(w.active,true).is_true()) emit(w.rect);
+--- a/test/sky130_contact_geometry_test.cpp
++++ b/test/sky130_contact_geometry_test.cpp
+@@ -8,12 +8,21 @@
+     assert(plan_fixed_layers(-145,945,2295,2700,100,650,1000).feasible);
+     assert(!plan_fixed_layers(-145,945,2295,2100,100,650,1000).feasible);
+     const auto ntap7=body_tap_plan(false,2000,2100);
+-    assert(ntap7.contact.support.y0 == 1365 && stack_enclosed(ntap7.contact.contact,ntap7.contact.support));
++    assert(ntap7.contact.support.y0 == 1400 && stack_enclosed(ntap7.contact.contact,ntap7.contact.support));
++    assert(ntap7.implant.y1 == 2100);
+     const auto ptap=body_tap_plan(true,2000,2700);
+     const auto ntap=body_tap_plan(false,2000,2700);
+     assert(stack_enclosed(ptap.contact.contact,ptap.contact.support));
+     assert(stack_enclosed(ntap.contact.contact,ntap.contact.support));
+     assert(ptap.contact.contact.net == "VSS" && ntap.contact.contact.net == "VDD");
++    for (const auto& shape : ptap.contact.contact.shapes) {
++        if (shape.layer == Layer::Mcon) assert(shape.rect.y0 == -85 && shape.rect.y1 == 85);
++        if (shape.layer == Layer::LocalInterconnect) assert(shape.rect.y0 == -165);
++    }
++    for (const auto& shape : ntap.contact.contact.shapes) {
++        if (shape.layer == Layer::Mcon) assert(shape.rect.y0 == 2615 && shape.rect.y1 == 2785);
++        if (shape.layer == Layer::LocalInterconnect) assert(shape.rect.y1 == 2865);
++    }
+     assert(ptap.contact.support.y1 == 845 && ntap.contact.support.y0 == 1855);
+     assert(ptap.implant_layer == 94 && ntap.implant_layer == 93);
+     for (const auto& shape : ptap.contact.contact.shapes) assert(on_grid(shape.rect));
+@@ -35,6 +44,8 @@
+         npc_found=true; assert(enclosed(shape.rect,{415,595,585,765},100));
+     } assert(npc_found);
+     assert(!plan_gate_contact("A",500,400,300,620));
++    auto odd_sum_gate = plan_gate_contact("A",500,900,465,1460);
++    assert(odd_sum_gate && odd_sum_gate->contact.center_y == 1140);
+     assert(on_grid({0, 0, 170, 170}));
+     assert(!on_grid({0, 0, 171, 170}));
+     assert(enclosed({0, 0, 330, 330}, {80, 80, 250, 250}, 80));
+--- a/test/sky130_contact_registry_test.cpp
++++ b/test/sky130_contact_registry_test.cpp
+@@ -58,6 +58,37 @@
+     vr.offer_metal_wire("B",{700,340,840,660},wire,Layer::Metal2);
+     vr.add_conflicts(vs); vs.add(selected && wire); assert(vs.check()==z3::unsat);
+ 
++    // Two actual emitted different-net wires must respect 140 nm spacing;
++    // exact-boundary and separate-layer wires remain legal.
++    for (Layer layer : {Layer::Metal1, Layer::Metal2}) {
++        z3::solver pairSolver(c); Registry pair(c);
++        pair.offer_metal_wire("A",{0,0,1000,180},selected,layer);
++        pair.offer_metal_wire("B",{0,300,1000,480},wire,layer);
++        pair.add_conflicts(pairSolver); pairSolver.add(selected && wire);
++        assert(pairSolver.check()==z3::unsat);
++        z3::solver boundarySolver(c); Registry boundary(c);
++        boundary.offer_metal_wire("A",{0,0,1000,180},selected,layer);
++        boundary.offer_metal_wire("B",{0,320,1000,500},wire,layer);
++        boundary.add_conflicts(boundarySolver); boundarySolver.add(selected && wire);
++        assert(boundarySolver.check()==z3::sat);
++    }
++    z3::solver layerSolver(c); Registry separateLayers(c);
++    separateLayers.offer_metal_wire("A",{0,0,1000,180},selected,Layer::Metal1);
++    separateLayers.offer_metal_wire("B",{0,0,1000,180},wire,Layer::Metal2);
++    separateLayers.add_conflicts(layerSolver); layerSolver.add(selected && wire);
++    assert(layerSolver.check()==z3::sat);
++
++    // A same-net U has a 120 nm open notch despite being connected at left.
++    Registry notch(c); z3::solver ns(c); const auto join=c.bool_const("notch_fill");
++    notch.offer_metal_wire("A",{0,0,1000,180},c.bool_val(true),Layer::Metal2);
++    notch.offer_metal_wire("A",{0,300,1000,480},c.bool_val(true),Layer::Metal2);
++    notch.offer_metal_wire("A",{0,0,180,480},c.bool_val(true),Layer::Metal2);
++    notch.offer_metal_wire("A",{180,180,1000,300},join,Layer::Metal2);
++    ns.add(!join); assert(ns.check()==z3::sat);
++    assert(notch.has_narrow_straight_gap(ns.get_model(),Layer::Metal2));
++    z3::solver nsfilled(c); nsfilled.add(join); assert(nsfilled.check()==z3::sat);
++    assert(!notch.has_narrow_straight_gap(nsfilled.get_model(),Layer::Metal2));
++
+     // A U-shaped route closed by a contact/drop has a 265x120nm hole.
+     // Its exact previous assignment is blocked but a real selected fill is allowed.
+     Registry hole(c); z3::solver hs(c); const auto fill=c.bool_const("hole_fill");

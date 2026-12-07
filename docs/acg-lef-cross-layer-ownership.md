@@ -1,0 +1,7 @@
+# Research LEF cross-layer ownership
+
+`layer_maps/sky130_research_v3_cross_layer.json` opts into `acg.lef.layer-map.v2`. It joins merged routing-metal components through actual mapped VIA1 (68/44) and VIA2 (69/44) cuts when each cut has positive-area overlap with exactly one component on each adjacent layer. It propagates labels over the resulting graph and rejects dangling or ambiguous cuts and conflicting labels. Unlabelled components remain OBS. PORT and OBS retain the exact routing-metal union. Existing v1 and v2 maps retain their prior per-layer behavior.
+
+This research profile uses full connected PORT geometry. Selected M1 windows are deliberately rejected with this profile: treating residual same-net M1 or M2 as OBS is not a validated way to constrain router access. Geometry connectivity is not physical pin-access or row qualification. The experimental result does not provide a production-eligible site or signoff.
+
+OpenDB exposes access-point objects, but the installed OpenROAD pin-access initialization clears pin-access state before generating candidates. No supported LEF-property-to-candidate-mask path has been established. A count/phase implementation needs a validated router integration which filters actual generated and DRC-checked candidates, handles transformations and row origins, and demonstrates its effect through detailed routing; property annotation or unverified post-hoc database changes are insufficient.

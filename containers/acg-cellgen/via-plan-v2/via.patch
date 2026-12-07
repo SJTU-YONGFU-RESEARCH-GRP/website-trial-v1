@@ -1,0 +1,269 @@
+--- a/src/Router.cpp
++++ b/src/Router.cpp
+@@ -288,7 +288,7 @@
+     // Reserve tap footprint and align the experimental cell to its declared
+     // 30 nm arithmetic site; electrical/row-track legality is a separate check.
+     if (setting.experimental_sky130_contact_plan) {
+-        bounds.cell_right += 1100;
++        bounds.cell_right += 1350;
+         bounds.cell_right = ((bounds.cell_right + 29) / 30) * 30;
+     }
+ 	bounds.gate_left_gds = b + c;
+@@ -2624,6 +2624,8 @@
+     if (setting.experimental_sky130_contact_plan) {
+         using namespace sky130_contact;
+         sky130_contact_plans.clear();
++        sky130_via_plans.clear();
++        sky130_selected_vias.clear();
+         // The legacy emitter's two split-poly segments touch. Reject a mixed-gate
+         // placement until disjoint, rule-checked geometry is planned and emitted.
+         for (int i=0; i<place_sol.cellWidth; ++i) {
+@@ -2672,15 +2674,26 @@
+         const int half=DESIGN_RULE::M1_WIDTH/2+DESIGN_RULE::M1_V0_EX;
+         for (int ni=0;ni<num_net_to_connect;++ni) {
+             const auto& net=net_order[ni];
+-            if (net=="VDD" || net=="VSS") continue;
++            if (net=="VDD" || net=="VSS") {
++                // Supply is emitted by the separately registered fixed rail plan.
++                for (int y=0;y<track_num;++y) for (int x=0;x<col_size;++x)
++                    opt.add(via_grid[i_idx(x,y,0,ni)]==0);
++                continue;
++            }
+             for (int y=0;y<track_num;++y) for (int x=0;x<col_size;++x) {
+                 const int cx=layout_center_x_nm_for_grid_pin(x,pitch), cy=height-trackpitch*(y+1);
++                auto via=plan_via1(net,cx,cy);
++                const Sky130PlanKey vk{net,x,y};
++                if (registry.offer_via(opt,"via:"+net+":"+std::to_string(x)+":"+std::to_string(y),via,via_grid[i_idx(x,y,0,ni)]==1))
++                    sky130_via_plans.insert_or_assign(vk,via);
+                 if (x+1<col_size) {
+                     const int nx=layout_center_x_nm_for_grid_pin(x+1,pitch);
++                    registry.offer_metal_wire(net,{cx-half,cy-half,nx+half,cy+half},hor_grid[h_idx(x,y,1,ni)]==1,Layer::Metal2);
+                     registry.offer_metal_wire(net,{cx-half,cy-half,nx+half,cy+half},hor_grid[h_idx(x,y,0,ni)]==1);
+                 }
+                 if (y+1<track_num) {
+                     const int ny=height-trackpitch*(y+2);
++                    registry.offer_metal_wire(net,{cx-half,ny-half,cx+half,cy+half},ver_grid[v_idx(x,y,1,ni)]==1,Layer::Metal2);
+                     registry.offer_metal_wire(net,{cx-half,ny-half,cx+half,cy+half},ver_grid[v_idx(x,y,0,ni)]==1);
+                 }
+             }
+@@ -2737,7 +2750,7 @@
+         const auto layers=plan_fixed_layers(bounds.active_left,bounds.active_right,
+             bounds.cell_right+bounds.origin_shift,height,DESIGN_RULE::ACTIVE_UNIT,nh,ph);
+         if (!layers.feasible) { std::cout << "SKY130_FIXED_LAYER_REJECT" << std::endl; opt.add(c.bool_val(false)); }
+-        const int tap_x=bounds.active_right+600;
++        const int tap_x=bounds.active_right+sky130_contact::body_tap_offset_nm;
+         for (bool p_type : {true,false}) {
+             const auto tap=body_tap_plan(p_type,tap_x,height);
+             const auto& rect=tap.contact.support;
+@@ -3047,6 +3060,11 @@
+ 			for (int x = 0; x < col_size; x++) {
+ 				int index = i_idx(x, y, 0, n_idx);
+ 				if (is_one(via_grid[index])) {
++                    if (setting.experimental_sky130_contact_plan) {
++                        const Sky130PlanKey key{net_name,x,y};
++                        if (!sky130_via_plans.count(key)) throw std::runtime_error("selected V1 lacks registered geometry: "+net_name+":"+std::to_string(x)+":"+std::to_string(y));
++                        sky130_selected_vias.insert(key);
++                    }
+ 					routing_result[net_name]->via_grid[1][y][x] = 1;
+ 					routing_result["overall"]->via_grid[1][y][x] = 1;
+ 				}
+@@ -4124,7 +4142,7 @@
+ 
+     if (setting.experimental_sky130_contact_plan) {
+         for (bool p_type : {true,false}) {
+-            const auto planned=sky130_contact::body_tap_plan(p_type,cell_x_bounds.active_right+600,cell_height);
++            const auto planned=sky130_contact::body_tap_plan(p_type,cell_x_bounds.active_right+sky130_contact::body_tap_offset_nm,cell_height);
+             const auto key=Sky130PlanKey{p_type?"VSS":"VDD",-2,p_type?0:1};
+             const auto found=sky130_contact_plans.find(key);
+             if (found==sky130_contact_plans.end() || found->second.contact.center_x!=planned.contact.contact.center_x ||
+@@ -5936,6 +5954,20 @@
+ 						int cy = track_y[y];
+ 						int cx = layout_center_x_nm_for_grid_pin(x, gate_pitch);
+ 
++                        if (setting.experimental_sky130_contact_plan) {
++                            const Sky130PlanKey key{net_name,x,y};
++                            const auto found=sky130_via_plans.find(key);
++                            if (found==sky130_via_plans.end() || !sky130_selected_vias.count(key) ||
++                                found->second.center_x!=cx || found->second.center_y!=cy || !sky130_contact::valid_via1(found->second)) {
++                                throw std::runtime_error("V1 output is not a solver-selected planned geometry");
++                            }
++                            for (const auto& shape:found->second.shapes) {
++                                const int layer=shape.layer==sky130_contact::Layer::Via1 ? LAYER::V1 : shape.layer==sky130_contact::Layer::Metal1 ? LAYER::M1 : LAYER::M2;
++                                const int datatype=shape.layer==sky130_contact::Layer::Via1 ? LAYER::V1_DT : shape.layer==sky130_contact::Layer::Metal1 ? LAYER::M1_DT : LAYER::M2_DT;
++                                const auto& r=shape.rect;
++                                out << "BOUNDARY;\nLAYER " << layer << ";\nDATATYPE " << datatype << ";\nXY 5;\n X: " << gds_x4(r.x0) << "; Y: " << r.y0*4 << ";\n X: " << gds_x4(r.x1) << "; Y: " << r.y0*4 << ";\n X: " << gds_x4(r.x1) << "; Y: " << r.y1*4 << ";\n X: " << gds_x4(r.x0) << "; Y: " << r.y1*4 << ";\n X: " << gds_x4(r.x0) << "; Y: " << r.y0*4 << ";\nENDEL;\n";
++                            }
++                        } else {
+ 						out << "BOUNDARY;" << std::endl;
+ 						out << "LAYER " << static_cast<int>(LAYER::V1) << ";" << std::endl;
+ 						out << "DATATYPE " << static_cast<int>(LAYER::V1_DT) << ";" << std::endl;
+@@ -5946,7 +5978,7 @@
+ 						out << " X: " << gds_x4((cx - v0_width / 2)) << ";		 Y: " << (cy - v0_width / 2) * 4 << ";" << std::endl;
+ 						out << " X: " << gds_x4((cx - v0_width / 2)) << ";		 Y: " << (cy + v0_width / 2) * 4 << ";" << std::endl;
+ 						out << "ENDEL;" << std::endl << std::endl;
+-
++                        }
+ 					}
+ 				}
+ 			}
+--- a/include/Router.h
++++ b/include/Router.h
+@@ -134,6 +134,8 @@
+ class Router {
+     using Sky130PlanKey = std::tuple<std::string,int,int>;
+     std::map<Sky130PlanKey, sky130_contact::PlannedContact> sky130_contact_plans;
++    std::map<Sky130PlanKey, sky130_contact::Candidate> sky130_via_plans;
++    std::set<Sky130PlanKey> sky130_selected_vias;
+     std::optional<sky130_contact::PlannedContact> make_sky130_contact_plan(const std::string&, int, int);
+ public:
+ 
+--- a/include/Sky130BodyTapPlan.h
++++ b/include/Sky130BodyTapPlan.h
+@@ -1,6 +1,8 @@
+ #pragma once
+ #include "Sky130GeometryPlan.h"
+ namespace sky130_contact {
++// Keep isolated same-type device and tap implants at least 380 nm apart.
++inline constexpr int body_tap_offset_nm = 850;
+ // Experimental layout geometry; the PDK decks and extraction remain authoritative.
+ struct BodyTapPlan { PlannedContact contact; Rect implant; int implant_layer; };
+ inline BodyTapPlan body_tap_plan(bool p_type, int cx, int height) {
+--- a/include/Sky130FixedLayerPlan.h
++++ b/include/Sky130FixedLayerPlan.h
+@@ -11,14 +11,16 @@
+     FixedLayerPlan p{{left-180,well_bot,cell_right,height+430},
+         {left-125,std::min(0,unit-125),right+125,ni_top},
+         {left-125,pi_bot,right+125,std::max(height,height-unit+125)},false};
+-    const auto pt=body_tap_plan(true,right+600,height);
+-    const auto nt=body_tap_plan(false,right+600,height);
++    const auto pt=body_tap_plan(true,right+body_tap_offset_nm,height);
++    const auto nt=body_tap_plan(false,right+body_tap_offset_nm,height);
+     const Rect p_od{left,p_bot,right,height-unit}, n_od{left,unit,right,n_top};
+     p.feasible = nh>0 && ph>0 && enclosed(p.nwell,p_od,180) &&
+         enclosed(p.nimplant,n_od,125) && enclosed(p.pimplant,p_od,125) &&
+         enclosed(p.nwell,nt.contact.support,180) &&
+         !clearance_conflict(p.nwell,pt.contact.support,130) &&
+         !clearance_conflict(p.nimplant,pt.implant,130) &&
++        !clearance_conflict(p.nimplant,nt.implant,380) &&
++        !clearance_conflict(p.pimplant,pt.implant,380) &&
+         !clearance_conflict(p.pimplant,nt.implant,130);
+     return p;
+ }
+--- a/include/Sky130ContactGeometry.h
++++ b/include/Sky130ContactGeometry.h
+@@ -8,9 +8,9 @@
+ // or LVS pass. Coordinates are integer nanometres on SKY130's 5 nm grid.
+ namespace sky130_contact {
+ struct Rect { int x0, y0, x1, y1; };
+-enum class Layer { Licon, LocalInterconnect, Mcon, Metal1, Poly, Diffusion, Npc };
++enum class Layer { Licon, LocalInterconnect, Mcon, Metal1, Via1, Metal2, Poly, Diffusion, Npc };
+ struct Shape { Layer layer; Rect rect; };
+-enum class SiteKind { Gate, Diffusion, Power, BodyTap };
++enum class SiteKind { Gate, Diffusion, Power, BodyTap, Via1 };
+ struct Candidate {
+     std::string net;
+     SiteKind kind;
+@@ -73,12 +73,31 @@
+     case Layer::LocalInterconnect: return 170;
+     case Layer::Mcon: return 190;
+     case Layer::Metal1: return 140;
++    case Layer::Via1: return 170;
++    case Layer::Metal2: return 140;
+     case Layer::Poly: return 210;
+     case Layer::Diffusion: return 270;
+     case Layer::Npc: return 270;
+     }
+     return -1;
+ }
++// Locked SKY130 M1M2_PR landing geometry, in nanometres. The identical
++// candidate is consumed by the collision solver and output writer.
++inline Candidate plan_via1(const std::string& net, int x, int y) {
++    return {net, SiteKind::Via1, x, y, {
++        {Layer::Via1,{x-75,y-75,x+75,y+75}},
++        {Layer::Metal1,{x-160,y-130,x+160,y+130}},
++        {Layer::Metal2,{x-130,y-160,x+130,y+160}}}};
++}
++inline bool valid_via1(const Candidate& c) {
++    if (c.net.empty() || c.kind!=SiteKind::Via1 || c.center_x%5 || c.center_y%5 || c.shapes.size()!=3) return false;
++    const auto expected=plan_via1(c.net,c.center_x,c.center_y);
++    for (size_t i=0;i<c.shapes.size();++i) {
++        const auto& a=c.shapes[i]; const auto& b=expected.shapes[i];
++        if(a.layer!=b.layer || a.rect.x0!=b.rect.x0 || a.rect.y0!=b.rect.y0 || a.rect.x1!=b.rect.x1 || a.rect.y1!=b.rect.y1) return false;
++    }
++    return true;
++}
+ // Obstacles must exclude the candidate's own supporting polygon and include
+ // all unrelated layers. Conservative poly-contact clearance uses the larger
+ // p-diffusion requirement. Additional PDK checks remain necessary.
+@@ -103,7 +122,7 @@
+             if (same_net && a.kind==b.kind && x.rect.x0==y.rect.x0 && x.rect.y0==y.rect.y0 &&
+                 x.rect.x1==y.rect.x1 && x.rect.y1==y.rect.y1) continue;
+             // Same-net conductors may merge only when physically touching.
+-            const bool conductor = x.layer == Layer::LocalInterconnect || x.layer == Layer::Metal1;
++            const bool conductor = x.layer == Layer::LocalInterconnect || x.layer == Layer::Metal1 || x.layer == Layer::Metal2;
+             if (same_net && conductor && clearance_conflict(x.rect, y.rect, 0)) continue;
+             if (clearance_conflict(x.rect, y.rect, same_layer_clearance(x.layer))) return true;
+         }
+--- a/include/Sky130ContactRegistry.h
++++ b/include/Sky130ContactRegistry.h
+@@ -31,8 +31,8 @@
+     z3::context& context_;
+     std::vector<Entry> entries_;
+     bool sealed_ = false;
+-    struct Wire { std::string net; Rect rect; z3::expr active;
+-        Wire(std::string n, Rect r, const z3::expr& a) : net(std::move(n)), rect(r), active(a) {} };
++    struct Wire { std::string net; Rect rect; Layer layer; z3::expr active;
++        Wire(std::string n, Rect r, Layer l, const z3::expr& a) : net(std::move(n)), rect(r), layer(l), active(a) {} };
+     std::vector<Wire> wires_;
+     static bool same_geometry(const Candidate& a, const Candidate& b) {
+         if (a.net != b.net || a.kind != b.kind || a.center_x != b.center_x ||
+@@ -72,14 +72,20 @@
+         add(id, std::move(geometry), active);
+         return true;
+     }
++    template<class Solver> bool offer_via(Solver& solver, const std::string& id, Candidate geometry, const z3::expr& active) {
++        if (sealed_) throw std::logic_error("contact registry already sealed");
++        if (!valid_via1(geometry)) { solver.add(!active); return false; }
++        add(id,std::move(geometry),active); return true;
++    }
+     // Register each actual emitted M1 wire edge or static rail before sealing.
+     // Rectangles must use the same layout coordinates as candidate shapes.
+-    void offer_metal_wire(std::string net, Rect rect, const z3::expr& active) {
++    void offer_metal_wire(std::string net, Rect rect, const z3::expr& active, Layer layer=Layer::Metal1) {
+         if (sealed_) throw std::logic_error("contact registry already sealed");
+         if (net.empty() || !valid_rect(rect) || !on_grid(rect) ||
+             !active.is_bool() || &active.ctx() != &context_)
+             throw std::invalid_argument("invalid M1 wire");
+-        wires_.emplace_back(std::move(net), rect, active);
++        if (layer!=Layer::Metal1 && layer!=Layer::Metal2) throw std::invalid_argument("invalid wire layer");
++        wires_.emplace_back(std::move(net), rect, layer, active);
+     }
+     template<class Solver> void add_conflicts(Solver& solver) {
+         if (sealed_) throw std::logic_error("contact registry already sealed");
+@@ -92,7 +98,7 @@
+                 }
+         for (const auto& e : entries_) for (const auto& w : wires_) {
+             for (const auto& shape : e.geometry.shapes) {
+-                if (shape.layer != Layer::Metal1) continue;
++                if (shape.layer != w.layer) continue;
+                 if (e.geometry.net == w.net) {
+                     if (clearance_conflict(shape.rect, w.rect, 0)) continue;
+                     // Exempt only a fixed conductor that fills the entire pad
+@@ -100,7 +106,7 @@
+                     // an unchecked notch despite establishing connectivity.
+                     bool bridged=false;
+                     for (const auto& bridge:wires_)
+-                        if (bridge.net==w.net && bridge.active.is_true() &&
++                        if (bridge.layer==w.layer && bridge.net==w.net && bridge.active.is_true() &&
+                             clearance_conflict(shape.rect,bridge.rect,0) &&
+                             clearance_conflict(w.rect,bridge.rect,0) &&
+                             ((bridge.rect.x0<=shape.rect.x0 && bridge.rect.x1>=shape.rect.x1 &&
+@@ -109,7 +115,7 @@
+                               (shape.rect.x1<=w.rect.x0 || w.rect.x1<=shape.rect.x0)))) { bridged=true; break; }
+                     if (bridged) continue;
+                 }
+-                if (clearance_conflict(shape.rect, w.rect, 140)) {
++                if (clearance_conflict(shape.rect, w.rect, same_layer_clearance(w.layer))) {
+                     if (w.active.is_true()) std::cout << "SKY130_FIXED_WIRE_CONFLICT " << e.id << " rail=" << w.net << " rect=" << w.rect.x0 << "," << w.rect.y0 << "," << w.rect.x1 << "," << w.rect.y1 << std::endl;
+                     solver.add(!(e.active && w.active)); break;
+                 }

@@ -1,0 +1,91 @@
+{
+  "schemaVersion": "acg.lef.layer-map.v2",
+  "name": "sky130-research-v3-cross-layer",
+  "technology": "sky130",
+  "scope": "Research SKY130 VIA-connected ownership; no pin-access or site qualification",
+  "boundary": [
+    81,
+    12
+  ],
+  "routing": [
+    {
+      "lef": "met1",
+      "drawing": [
+        68,
+        20
+      ],
+      "labels": [
+        [
+          68,
+          10
+        ],
+        [
+          68,
+          251
+        ],
+        [
+          68,
+          5
+        ]
+      ]
+    },
+    {
+      "lef": "met2",
+      "drawing": [
+        69,
+        20
+      ],
+      "labels": [
+        [
+          69,
+          10
+        ],
+        [
+          69,
+          251
+        ]
+      ]
+    },
+    {
+      "lef": "met3",
+      "drawing": [
+        70,
+        20
+      ],
+      "labels": [
+        [
+          70,
+          10
+        ],
+        [
+          70,
+          251
+        ]
+      ]
+    }
+  ],
+  "met1LabelPurposeEvidence": {
+    "deck": "sky130A/libs.tech/klayout/lvs/sky130.lvs",
+    "deckSha256": "447865a68283a0b21ed3ed48162a273f60703bb11851cc9f59e393bf0120bfa2",
+    "declaration": "met1_label = labels(68,5)",
+    "connection": "connect(met1_con, met1_label)"
+  },
+  "connectivity": [
+    {
+      "lower": "met1",
+      "upper": "met2",
+      "cut": [
+        68,
+        44
+      ]
+    },
+    {
+      "lower": "met2",
+      "upper": "met3",
+      "cut": [
+        69,
+        44
+      ]
+    }
+  ]
+}

@@ -1,0 +1,27 @@
+FROM sha256:44122268c1424977b827c42f4dc512a13e0e1b8c94cd216b8b16d52bf50ac91b
+USER 0:0
+COPY *.patch make_config.py boost-devel-1.75.0-13.el9_7-headers.tar.gz /tmp/wire/
+RUN echo '6c0d720ea5c6028f141f963d798ec0aa0583ed15fcf9a6292105863aa419fc07  /tmp/wire/boost-devel-1.75.0-13.el9_7-headers.tar.gz' | sha256sum -c - && \
+    tar -xzf /tmp/wire/boost-devel-1.75.0-13.el9_7-headers.tar.gz -C /usr/include && \
+    echo '475e653a68871374fae5b753445a79323c1f56afdd1d1e32295b0fb67b771caa  /tmp/wire/make_config.py' | sha256sum -c - && \
+    mkdir -p /src/scripts && cp /tmp/wire/make_config.py /src/scripts/make_config.py && \
+    cd /src/proj/autocellgen-MR && \
+    echo '05d1821a56e75020f51ba14983605ed7f62a6c800f245b3740f909945b8d26c4  src/Router.cpp' | sha256sum -c - && \
+    echo '2485da8ebc14d13ac55c20b741133a191785d1847b67f4382cb9e57085c6034b  include/Router.h' | sha256sum -c - && \
+    echo '7461ce6d1e1a9890983d534e3df64f08aef28d4cacc8cc1f49bae9c612015289  /tmp/wire/wire-plan-v2.patch' | sha256sum -c - && \
+    echo '0bbd1922d110a0cb8e4e1829a96c31ff338f4b9d34286d3b45b2dc588c737b21  /tmp/wire/wire-union-v1.patch' | sha256sum -c - && \
+    echo 'd42b62e455fff71063d38012907cba2eeb084270051ca87dc838692c98ea1010  /tmp/wire/wire-union-v2.patch' | sha256sum -c - && \
+    echo 'fb8db4fa645c42672feed25a017c7721f1d8b6769b6095fc5f6314f8ab891a5f  /tmp/wire/io-label-v1.patch' | sha256sum -c - && \
+    echo 'a5da5922eaa2e20d296941038e47e2e8f80b5555dcc5e0b6fd256c7ad4bb83b2  /tmp/wire/wire-plan-v1.patch' | sha256sum -c - && \
+    for p in io-label-v1 wire-plan-v1 wire-plan-v2 wire-union-v1 wire-union-v2; do patch --batch --fuzz=0 -p1 < /tmp/wire/$p.patch || exit 1; done && \
+    echo '7913e6a4bd57b89c70ac89732c52b0027e8d830f916c170fb3b907d5b5e6c139  src/Router.cpp' | sha256sum -c - && \
+    echo '6b3933544f13c84c1209f0929726f5adec20b216de27b3b304730ead2040bb36  include/Router.h' | sha256sum -c - && \
+    echo '2de9625f80b95e9dc3660f6545a1dd27313bcb3c61fcc00ed4aec3e7ddd73fa4  include/Sky130ContactRegistry.h' | sha256sum -c - && \
+    echo 'd2e43a729fd83eac2468b3cc5b7c945a0420b818408a122f3189add6deb025c3  test/sky130_contact_registry_test.cpp' | sha256sum -c - && \
+    cmake -S . -B /tmp/wire-build -DCMAKE_BUILD_TYPE=Release && \
+    cmake --build /tmp/wire-build --parallel 4 && \
+    (cd /tmp/wire-build && ctest --output-on-failure) && \
+    install -m 755 /tmp/wire-build/bin/autocell /opt/acg/bin/autocell && \
+    sha256sum /opt/acg/bin/autocell && cmake --version | head -1 && /opt/acg/bin/z3 --version && /usr/bin/klayout -v && \
+    rm -rf /tmp/wire-build /tmp/wire
+USER 65534:65534

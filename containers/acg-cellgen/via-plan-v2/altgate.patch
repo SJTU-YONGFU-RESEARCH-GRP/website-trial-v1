@@ -1,0 +1,40 @@
+--- a/src/Router.cpp
++++ b/src/Router.cpp
+@@ -809,6 +809,37 @@
+ 	geometry.bottom_power_track = bottom_rail_row(local_grid_rows);
+ 	geometry.expand_gate_adjacent = setting.gate_pin_expand_adjacent;
+ 	terminal_projection = TerminalExtractor::project(topology, routing_technology, geometry);
++    if (setting.experimental_sky130_contact_plan && setting.gate_pin_expand_adjacent) {
++        // Experimental single-row gate access: offer adjacent signal tracks only
++        // when the immutable contact plan supports the actual gate and no other
++        // terminal has reserved that grid point. The SAT and emitter still use
++        // the same selected, collision-checked contact plan.
++        std::map<RouteGridPoint, std::set<std::string>> owners;
++        for (const auto& terminal : terminal_projection.route_terminals)
++            for (const auto& point : terminal.access_points)
++                owners[point].insert(terminal.expected_net);
++        std::map<std::string, std::size_t> indices;
++        for (auto& terminal : terminal_projection.route_terminals) {
++            auto& group = terminal_projection.groups_by_net.at(terminal.expected_net).at(indices[terminal.expected_net]++);
++            if (terminal.kind != RouteTerminalKind::GateRun) continue;
++            const auto original = terminal.access_points;
++            for (const auto& point : original) for (int dy : {-1, 1}) {
++                RouteGridPoint alternative{point.layer, point.x, point.y + dy};
++                if (alternative.y <= 0 || alternative.y >= row_size - 1) continue;
++                const auto owner = owners.find(alternative);
++                if (owner != owners.end() && (owner->second.size() != 1 || !owner->second.count(terminal.expected_net))) continue;
++                if (std::find(terminal.access_points.begin(), terminal.access_points.end(), alternative) != terminal.access_points.end()) continue;
++                if (!make_sky130_contact_plan(terminal.expected_net, alternative.x, alternative.y)) continue;
++                owners[alternative].insert(terminal.expected_net);
++                terminal.access_points.push_back(alternative);
++                group.emplace_back(alternative.y, alternative.x);
++            }
++            auto candidates = terminal_projection.external_pin_candidates_by_net.find(terminal.expected_net);
++            if (candidates != terminal_projection.external_pin_candidates_by_net.end())
++                for (auto& candidate : candidates->second)
++                    if (candidate.terminal_id == terminal.id) candidate.access_points = terminal.access_points;
++        }
++    }
+ 	power_projection_plan = {};
+ 	const TerminalProjection& projection = terminal_projection;
+ 	terminal_projection_issues = projection.issues;

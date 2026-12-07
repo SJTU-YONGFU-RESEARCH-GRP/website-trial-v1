@@ -1,0 +1,15 @@
+--- a/src/Router.cpp
++++ b/src/Router.cpp
+@@ -5509,6 +5509,12 @@
+ 	};
+ 	std::unordered_set<std::string> m1_signal_labels_emitted;
+ 	auto emit_m1_net_label_once = [&](const std::string& label, int x, int y) {
++        // Internal routes are conductive but must not become external ports in
++        // LVS extraction. Keep legacy behavior outside the experimental flow.
++        if (setting.experimental_sky130_contact_plan) {
++            const auto route = routing_result.find(label);
++            if (route == routing_result.end() || !route->second || !route->second->is_IO) return;
++        }
+ 		if (label == "VDD" || label == "VSS") {
+ 			return;
+ 		}

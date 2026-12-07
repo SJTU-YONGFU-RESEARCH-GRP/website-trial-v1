@@ -1,0 +1,19 @@
+# Research support-cell closure for the frozen Ibex baseline
+
+The diagnostic contract `scripts/acg_cellgen/contracts/ibex_sky130_support_v1.json` binds the installed ORFS platform, its relevant scripts, the actual baseline configuration and outputs, the existing baseline histogram, and the shared-bundle tool by SHA-256. The contract records missing research roles; it is not a general validator or a qualified library. Generate a new report on river with:
+
+```sh
+python3 scripts/acg_cellgen/support_readiness.py \
+  --contract "$PWD/scripts/acg_cellgen/contracts/ibex_sky130_support_v1.json" \
+  --output /absolute/new-report.json
+```
+
+The tool fails when a frozen source is absent or its hash changes, refuses to record a role as qualified, and always emits `eligibleForFlow: false`. The initial report is `/home/duhaochen/dtco-m2-inputs/support-readiness/report-v1.json`, SHA-256 `85811bab6066276e1b388a7d22f215fab194d84d3a2b0c59f459ee82c7959bbf`. Regenerate against an explicitly reviewed new contract if inputs change; do not relabel a role based on the presence of a file.
+
+The frozen HD platform selects `conb_1` HI and LO for ties, `buf_4` A/X for synthesis, `buf_1` as the ABC driver, `fill_1/2/4/8` for filler placement, and `tapvpwrvgnd_1` at distance 14. Its tap script specifies no endcap. CTS uses `CTS_BUF_LIST` if configured, otherwise the loaded library; antenna repair is conditional. The completed baseline final DEF contained 90 `diode_2` and a variety of clock buffers, clock inverters and clock delay buffers. Those DEF counts are observations of one run, not a universal minimum, and the official HD cells are not established as compatible with research rows. The baseline config also disables the platform adder-map file. Actual post-remap logic and physical masters must be inventoried from the selected research library.
+
+Eight role groups are missing: ties, well tap, filler coverage, synthesis/ABC buffer, CTS buffers and inverters, antenna repair, site/rail interface, and complete logic/sequential library. A research endcap policy and any decap requirement remain conditional and unresolved. For each role, the contract names required physical, electrical, semantic and provenance evidence. A 30 nm provisional site width, a single-cell open-deck PV pass, and the existence of an official support cell do not prove research row legality, well continuity, rail abutment, or pin accessibility.
+
+The existing `shared_library_bundle.py` can create a diagnostic common GDS superset and a common technology LEF from frozen official/research branch assets. It verifies hashes, master presence, namespace/layer constraints, DBU conversion and stream hierarchy, but only hashes its semantic/PV inventories and explicitly marks its result ineligible for flow. It does not establish LEF/GDS geometry equivalence, support-role semantics, physical qualification or a common site and PDN selection algorithm. In the proposed paired comparison, scripts, tools, common technology LEF and shared GDS must be byte-identical; branch-selected complete Liberty and cell LEF may differ. This architecture remains unproven and requires a deterministic, audited common site/rail/support-role resolver, no hidden HD fallback, and per-branch master/stream closure. The existing research placeholder Liberty is not a flow input.
+
+The smallest next implementation is a concrete, site-compatible support-cell proof: freeze one research row/rail interface, then build a tie and tap with source-bound GDS/LEF and needed Liberty, independently check electrical semantics, DRC/LVS, adjacent-cell rail and well continuity, and validate a deterministic role-selection contract. Add filler widths, buffers, antenna and sequential/logic closure before a small paired circuit; only then consider an Ibex run. Do not run a full Ibex flow against the current diagnostic bundle.

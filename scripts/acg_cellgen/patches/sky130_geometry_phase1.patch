@@ -1,0 +1,62 @@
+diff --git a/config/sky130/rules_sky130.json b/config/sky130/rules_sky130.json
+index ad4ff25..514a435 100644
+--- a/config/sky130/rules_sky130.json
++++ b/config/sky130/rules_sky130.json
+@@ -22,7 +22,7 @@
+     "m1_t2s": 140,
+     "implant_m1_ex": 0,
+     "layer_nwell": [64,20],
+-    "layer_pwell": [64,13],
++    "layer_pwell": 0,
+     "layer_nimplant": [93,44],
+     "layer_pimplant": [94,20],
+     "layer_boundary": [81,12],
+@@ -38,7 +38,7 @@
+     "layer_m1": [68,20],
+     "layer_v1": [68,44],
+     "layer_m2": [69,20],
+-    "layer_vth": [75,20],
++    "layer_vth": [78,44],
+     "layer_vtg": 0,
+     "layer_vtl": [125,44]
+   }
+diff --git a/src/Router.cpp b/src/Router.cpp
+index 60d1f17..dbe42be 100644
+--- a/src/Router.cpp
++++ b/src/Router.cpp
+@@ -3805,7 +3805,7 @@ void Router::generate_ascii(std::ofstream &out, std::string cell_name) {
+ 
+ 	out << "BOUNDARY;" << std::endl;
+ 	out << "LAYER " << static_cast<int>(LAYER::NWELL) << ";" << std::endl;
+-	out << "DATATYPE 0;" << std::endl;
++	out << "DATATYPE " << static_cast<int>(LAYER::NWELL_DT) << ";" << std::endl;
+ 	out << "XY 5;" << std::endl;
+ 	out << " X: " << gds_x4(x_gds_shift) << ";		 Y: " << nwell_bot * 4 << ";" << std::endl;
+ 	out << " X: " << x_cell_right * 4 << ";		 Y: " << nwell_bot * 4 << ";" << std::endl;
+@@ -3818,7 +3818,7 @@ void Router::generate_ascii(std::ofstream &out, std::string cell_name) {
+ 	if  (LAYER::PWELL != 0) {
+ 		out << "BOUNDARY;" << std::endl;
+ 		out << "LAYER " << static_cast<int>(LAYER::PWELL) << ";" << std::endl;
+-		out << "DATATYPE 0;" << std::endl;
++		out << "DATATYPE " << static_cast<int>(LAYER::PWELL_DT) << ";" << std::endl;
+ 		out << "XY 5;" << std::endl;
+ 		out << " X: " << gds_x4(x_gds_shift) << ";		 Y: " << cell_height * 2 << ";" << std::endl;
+ 		out << " X: " << x_cell_right * 4 << ";		 Y: " << cell_height * 2 << ";" << std::endl;
+@@ -6076,7 +6076,7 @@ void Router::generate_ascii_multirow(std::ofstream &out, std::string cell_name)
+ 			const int nwell_top = std::min(pmos_od_hi + nw_margin, y1);
+ 			out << "BOUNDARY;" << std::endl;
+ 			out << "LAYER " << static_cast<int>(LAYER::NWELL) << ";" << std::endl;
+-			out << "DATATYPE 0;" << std::endl;
++			out << "DATATYPE " << static_cast<int>(LAYER::NWELL_DT) << ";" << std::endl;
+ 			out << "XY 5;" << std::endl;
+ 			out << " X: " << gds_x4(x_gds_shift) << ";		 Y: " << nwell_bot * 4 << ";" << std::endl;
+ 			out << " X: " << x_cell_right * 4 << ";		 Y: " << nwell_bot * 4 << ";" << std::endl;
+@@ -6091,7 +6091,7 @@ void Router::generate_ascii_multirow(std::ofstream &out, std::string cell_name)
+ 			const int pwell_hi = flipped ? y1 : (y0 + row_h / 2);
+ 			out << "BOUNDARY;" << std::endl;
+ 			out << "LAYER " << static_cast<int>(LAYER::PWELL) << ";" << std::endl;
+-			out << "DATATYPE 0;" << std::endl;
++			out << "DATATYPE " << static_cast<int>(LAYER::PWELL_DT) << ";" << std::endl;
+ 			out << "XY 5;" << std::endl;
+ 			out << " X: " << gds_x4(x_gds_shift) << ";		 Y: " << pwell_lo * 4 << ";" << std::endl;
+ 			out << " X: " << x_cell_right * 4 << ";		 Y: " << pwell_lo * 4 << ";" << std::endl;

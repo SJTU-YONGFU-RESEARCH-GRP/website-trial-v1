@@ -1,0 +1,193 @@
+--- a/scripts/pv/backends/base.py
++++ b/scripts/pv/backends/base.py
+@@ -60,6 +60,11 @@
+ 
+ def load_pdk_config(pdk: str) -> dict[str, Any]:
+     cfg_path = repo_root() / "config" / "pv" / f"{pdk}.json"
++    profile = os.environ.get("ACG_SKY130_PV_CONFIG") if pdk == "sky130" else None
++    if profile:
++        cfg_path = Path(profile)
++        if not cfg_path.is_absolute() or cfg_path.is_symlink() or not cfg_path.is_file():
++            raise ValueError("ACG_SKY130_PV_CONFIG must name an absolute regular file")
+     if not cfg_path.exists():
+         raise FileNotFoundError(f"PV config not found: {cfg_path}")
+     with open(cfg_path) as f:
+--- a/scripts/pv/backends/sky130.py
++++ b/scripts/pv/backends/sky130.py
+@@ -1,10 +1,14 @@
+-"""Sky130 backend stub — interface aligned, full integration pending."""
+-
++"""Open SKY130 PDK KLayout verification, configured by trusted admin profile."""
+ from __future__ import annotations
+ 
++import hashlib
++import json
++import importlib.util
++import math
++import re
++import xml.etree.ElementTree as ET
+ from pathlib import Path
+ from typing import Any
+-
+ from .base import PvResult
+ 
+ 
+@@ -12,25 +16,86 @@
+     pdk_name = "sky130"
+ 
+     def __init__(self, cfg: dict[str, Any]):
++        if not cfg.get("enabled"):
++            raise NotImplementedError("SKY130 PV profile is not enabled")
+         self.cfg = cfg
+-        if not cfg.get("enabled", False):
+-            raise NotImplementedError(
+-                "sky130 PV backend is not yet fully configured. "
+-                "Set enabled=true in config/pv/sky130.json after verifying DRC/LVS runners."
+-            )
+-
+-    def run_drc(
+-        self, gds: Path, topcell: str, run_dir: Path,
+-        timeout_seconds: int | None = None,
+-    ) -> PvResult:
+-        raise NotImplementedError("sky130 DRC backend not implemented")
+-
+-    def run_lvs(
+-        self,
+-        gds: Path,
+-        netlist: Path,
+-        topcell: str,
+-        run_dir: Path,
+-        timeout_seconds: int | None = None,
+-    ) -> PvResult:
+-        raise NotImplementedError("sky130 LVS backend not implemented")
++        self.assets = {}
++        for name in ("driver", "topcheck", "drc_deck", "feol_deck", "lvs_deck", "klayout"):
++            entry = cfg.get("assets", {}).get(name)
++            if not isinstance(entry, dict) or set(entry) != {"path", "sha256"}:
++                raise ValueError("missing pinned SKY130 asset " + name)
++            path = Path(entry["path"])
++            if not path.is_absolute() or not path.is_file() or path.is_symlink() or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]):
++                raise ValueError("invalid pinned SKY130 asset " + name)
++            self.assets[name] = (path.resolve(), entry["sha256"])
++        self._verify()
++        feol_text = self.assets["feol_deck"][0].read_text()
++        if any(flag not in feol_text for flag in ("FEOL    = true # front-end-of-line checks", "BEOL    = true # back-end-of-line checks", "OFFGRID = true # manufacturing grid/angle checks")):
++            raise ValueError("second DRC deck must explicitly enable FEOL, BEOL and OFFGRID")
++        self.scale = float(cfg["reference_scale"])
++        self.substrate = cfg["substrate"]
++        if not math.isfinite(self.scale) or self.scale <= 0 or not isinstance(self.substrate, str) or not re.fullmatch(r"[\w.$#-]+", self.substrate):
++            raise ValueError("invalid SKY130 reference scale or substrate")
++        spec = importlib.util.spec_from_file_location("_acg_sky130_pv", self.assets["driver"][0])
++        self.pv = importlib.util.module_from_spec(spec)
++        spec.loader.exec_module(self.pv)
++
++    def _verify(self, extra=()):
++        for path, digest in [*self.assets.values(), *extra]:
++            if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != digest:
++                raise RuntimeError("SKY130 PV input hash mismatch: " + str(path))
++
++    def _setup(self, gds, topcell, run_dir, name, timeout):
++        if not re.fullmatch(r"[\w.$#-]+", topcell):
++            raise ValueError("invalid topcell")
++        directory = run_dir / name
++        directory.mkdir()
++        ghash = hashlib.sha256(gds.read_bytes()).hexdigest()
++        self._verify([(gds, ghash)])
++        kl = str(self.assets["klayout"][0])
++        base = [kl, "-b", "-r"]
++        rd = lambda k, v: ["-rd", f"{k}={v}"]
++        rc = self.pv.run(base + [str(self.assets["topcheck"][0])] + rd("input", gds) + rd("expected", topcell), directory / "topcell.log", timeout)
++        if rc:
++            raise RuntimeError("GDS must have exactly the requested top cell")
++        return directory, ghash, base, rd
++
++    def run_drc(self, gds: Path, topcell: str, run_dir: Path, timeout_seconds: int | None = None) -> PvResult:
++        d, ghash, base, rd = self._setup(gds, topcell, run_dir, "sky130_drc", timeout_seconds or 180)
++        decks = []
++        for deck_id, asset in (("sky130A_mr", "drc_deck"), ("sky130A_feol", "feol_deck")):
++            report, log = d / (deck_id + ".lyrdb"), d / (deck_id + ".log")
++            cmd = base + [str(self.assets[asset][0])] + rd("input", gds) + rd("report", report)
++            if asset == "drc_deck":
++                cmd += rd("top_cell", topcell) + rd("feol", "true") + rd("beol", "true") + rd("offgrid", "true")
++            code = self.pv.run(cmd, log, timeout_seconds or 180)
++            self._verify([(gds, ghash)])
++            if code or not report.is_file():
++                raise RuntimeError("SKY130 DRC execution failed: " + deck_id)
++            root = ET.parse(report).getroot()
++            if root.tag != "report-database" or root.find("items") is None:
++                raise RuntimeError("invalid SKY130 DRC report: " + deck_id)
++            markers = len(root.findall("./items/item"))
++            decks.append({"id": deck_id, "deck_sha256": self.assets[asset][1],
++                          "report": str(report), "report_sha256": hashlib.sha256(report.read_bytes()).hexdigest(),
++                          "log": str(log), "marker_count": markers,
++                          "status": "PASS" if markers == 0 else "FAIL",
++                          "groups": ["FEOL", "BEOL", "OFFGRID"]})
++        manifest = d / "drc-coverage.json"
++        manifest.write_text(json.dumps({"coverage_schema": "sky130.open-pdk-drc.v2", "gds_sha256": ghash, "decks": decks}, indent=2, sort_keys=True) + "\n")
++        markers = sum(entry["marker_count"] for entry in decks)
++        return PvResult("drc", markers == 0, 0, status="PASS" if markers == 0 else "FAIL", report=str(manifest), extra={"coverage_schema": "sky130.open-pdk-drc.v2", "decks": decks, "marker_count": markers, "scope": "OPEN_PDK_DRC", "gds_sha256": ghash})
++
++    def run_lvs(self, gds: Path, netlist: Path, topcell: str, run_dir: Path, timeout_seconds: int | None = None) -> PvResult:
++        d, ghash, base, rd = self._setup(gds, topcell, run_dir, "sky130_lvs", timeout_seconds or 180)
++        nhash = hashlib.sha256(netlist.read_bytes()).hexdigest()
++        prepared, report, raw, log = d / "reference.sp", d / "lvs.lvsdb", d / "extracted.sp", d / "lvs.log"
++        prepared.write_text(self.pv.reference(netlist.read_text(), topcell, self.scale))
++        code = self.pv.run(base + [str(self.assets["lvs_deck"][0])] + rd("input", gds) + rd("schematic", prepared) + rd("report", report) + rd("target_netlist", raw) + rd("lvs_sub", self.substrate) + rd("thr", "2"), log, timeout_seconds or 180)
++        self._verify([(gds, ghash), (netlist, nhash)])
++        text = log.read_text()
++        yes = "INFO : Congratulations! Netlists match." in text
++        no = "ERROR : Netlists don't match" in text
++        if not report.is_file() or not raw.is_file() or not ((code == 0 and yes and not no) or (code != 0 and no and not yes)):
++            raise RuntimeError("SKY130 LVS missing conclusive results")
++        return PvResult("lvs", yes, code, status="PASS" if yes else "FAIL", report=str(report), extracted=str(raw), log=str(log), extra={"scope": "OPEN_PDK_LVS", "gds_sha256": ghash, "reference_sha256": nhash, "deck_sha256": self.assets["lvs_deck"][1]})
+--- a/scripts/pv/run_pv.py
++++ b/scripts/pv/run_pv.py
+@@ -88,9 +88,11 @@
+     data = json.loads(path.read_text(encoding="utf-8"))
+     if int(data.get("schema_version", 0)) != 2 or not isinstance(data.get("layers"), list):
+         raise ValueError(f"verification ledger is not schema v2: {path}")
+-    layer = next((item for item in data["layers"] if item.get("id") == "L5"), None)
++    is_open_pdk = summary.get("pdk") == "sky130"
++    layer_id = "OPEN_PDK" if is_open_pdk else "L5"
++    layer = next((item for item in data["layers"] if item.get("id") == layer_id), None)
+     if layer is None:
+-        layer = {"id": "L5", "name": "FOUNDRY_SIGNOFF", "checks": []}
++        layer = {"id": layer_id, "name": "OPEN_PDK_VERIFICATION" if is_open_pdk else "FOUNDRY_SIGNOFF", "checks": []}
+         data["layers"].append(layer)
+     checks = layer.setdefault("checks", [])
+ 
+@@ -100,7 +102,7 @@
+             status = "TOOL_ERROR"
+         coverage = "COMPLETE" if status in {"PASS", "FAIL"} else "NONE"
+         check = {
+-            "name": name, "category": "FOUNDRY", "status": status,
++            "name": name, "category": "OPEN_PDK" if is_open_pdk else "FOUNDRY", "status": status,
+             "policy": "HARD", "coverage": coverage, "required_now": True,
+             "message": result.get("error", ""), "violations": [],
+             "evidence": result, "deck_hash": deck_hash,
+@@ -114,9 +116,9 @@
+             existing.update(check)
+ 
+     if "drc" in summary:
+-        set_check("FOUNDRY_DRC", summary["drc"])
++        set_check("OPEN_PDK_DRC" if is_open_pdk else "FOUNDRY_DRC", summary["drc"])
+     if "lvs" in summary:
+-        set_check("FOUNDRY_LVS", summary["lvs"])
++        set_check("OPEN_PDK_LVS" if is_open_pdk else "FOUNDRY_LVS", summary["lvs"])
+     required_statuses = [item.get("status", "NOT_CHECKED") for item in checks
+                          if item.get("required_now") is True]
+     priority = {"TOOL_ERROR": 6, "FAIL": 5, "UNSUPPORTED": 4,
+@@ -135,10 +137,10 @@
+         (check.get("status", "NOT_CHECKED") for check in hard_checks),
+         key=lambda status: priority.get(status, 0), default="NOT_CHECKED")
+     certifications = [item for item in data.get("certifications", [])
+-                      if not str(item).startswith(("FOUNDRY_DRC_CLEAN@", "FOUNDRY_LVS_CLEAN@"))]
+-    if summary.get("drc", {}).get("status") == "PASS":
++                      if is_open_pdk or not str(item).startswith(("FOUNDRY_DRC_CLEAN@", "FOUNDRY_LVS_CLEAN@"))]
++    if not is_open_pdk and summary.get("drc", {}).get("status") == "PASS":
+         certifications.append("FOUNDRY_DRC_CLEAN@" + deck_hash)
+-    if summary.get("lvs", {}).get("status") == "PASS":
++    if not is_open_pdk and summary.get("lvs", {}).get("status") == "PASS":
+         certifications.append("FOUNDRY_LVS_CLEAN@" + deck_hash)
+     data["certifications"] = certifications
+     _atomic_write_json(path, data)

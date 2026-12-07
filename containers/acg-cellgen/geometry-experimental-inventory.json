@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "acg.overlay.inventory.v1",
+  "status": "experimental-only; not a locked or built overlay; full PV fails",
+  "baseSourceArchiveSha256": "5a9b63b57a9f67d038308ad57fc9009ac9c0968497c30d4046e9278e5c99b840",
+  "assets": [
+    {"path":"scripts/acg_cellgen/patches/sky130_geometry_phase1.patch","sha256":"419c6fe4e73f8cade32fc83a8ee0e54569456473504388123b3b83a3ecc84e94","role":"patch-1"},
+    {"path":"scripts/acg_cellgen/patches/sky130_geometry_phase2.patch","sha256":"17c56eae0dbfb225c36c4404e779ef5a2ce692cd06dd1b0c316a28a72fcb4311","role":"patch-2"}
+  ],
+  "reportedPostimages": [
+    {"path":"proj/autocellgen-MR/src/Router.cpp","sha256":"7a9d40dbf47a1afd4771c9eb60f8fac027ebf9fa94699eef0f2069d17d375433"},
+    {"path":"proj/autocellgen-MR/config/sky130/rules_sky130.json","sha256":"5613f4d525d72e499c1130e53b72ebb64e6ed0b6b565df68a3b3ea4421ff4524"}
+  ],
+  "notes":"Owner reports full PV failed: 7T has 53 DRC markers and LVS fails; 9T has 37 markers and LVS fails. Verify patch preimages and postimages against the frozen source before building; do not promote this experimental stack."
+}
