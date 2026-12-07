@@ -1,0 +1,1405 @@
+--- a/src/Router.cpp
++++ b/src/Router.cpp
+@@ -1,6 +1,11 @@
++#include "Sky130BodyTapPlan.h"
++#include "Sky130FixedLayerPlan.h"
+ #include "../include/Router.h"
+ #include "../include/RoutingAlgorithm.h"
+ #include "../include/RowGeometry.h"
++#include "../include/Sky130ActivePlan.h"
++#include "../include/Sky130GeometryPlan.h"
++#include "../include/Sky130ContactRegistry.h"
+ #include <algorithm>
+ #include <chrono>
+ #include <cstdlib>
+@@ -279,6 +284,13 @@
+ 	bounds.origin_shift = gate_left_ref - (b + c);
+ 	bounds.cell_left = 0;
+ 	bounds.cell_right = bounds.active_right + c - bounds.origin_shift;
++    // Experimental opt-in reserves separate body tap area to the right.
++    // Reserve tap footprint and align the experimental cell to its declared
++    // 30 nm arithmetic site; electrical/row-track legality is a separate check.
++    if (setting.experimental_sky130_contact_plan) {
++        bounds.cell_right += 1100;
++        bounds.cell_right = ((bounds.cell_right + 29) / 30) * 30;
++    }
+ 	bounds.gate_left_gds = b + c;
+ 	return bounds;
+ }
+@@ -828,8 +840,21 @@
+ 		}
+ 	}
+ 	for (const auto& [net, groups] : projection.io_groups_by_net) {
+-		IO_floating_pins[net] = groups;
+-		IO_pin_map[net] = populate(groups);
++        auto choices = groups;
++        if (setting.experimental_sky130_contact_plan && choices.size()==1) {
++            // Keep all projected physical terminals as solver choices. Every
++            // offered site still requires its exact feasible contact plan.
++            const auto candidates=external_pin_candidates.find(net);
++            if (candidates!=external_pin_candidates.end()) for (const auto& candidate:candidates->second)
++                for (const auto& point:candidate.access_points) {
++                    const Point p(point.y,point.x);
++                    const auto& group=choices.front();
++                    if (std::none_of(group.begin(),group.end(),[&](const Point& q){return q.x==p.x && q.y==p.y;}))
++                        choices.front().push_back(p);
++                }
++        }
++		IO_floating_pins[net] = choices;
++		IO_pin_map[net] = populate(choices);
+ 	}
+ 	for (const auto& issue : terminal_projection_issues) {
+ 		if (issue.severity == "ERROR")
+@@ -1120,6 +1145,69 @@
+ }
+ 
+ 
++// Single-row experimental projection. This performs conservative geometric
++// filtering; full DRC/LVS and physical body-tap closure remain independent.
++std::optional<sky130_contact::PlannedContact> Router::make_sky130_contact_plan(
++    const std::string& net, int x, int y) {
++    using namespace sky130_contact;
++    if (place_sol.is_multi_row() || x < 0 || x >= col_size || y <= 0 || y >= row_size-1 || net.empty())
++        return std::nullopt;
++    const int width = place_sol.cellWidth, pitch = DESIGN_RULE::GATE_PITCH;
++    const int height = DESIGN_RULE::CELL_HEIGHT, unit = DESIGN_RULE::ACTIVE_UNIT;
++    const int gw = DESIGN_RULE::GATE_WIDTH, ext = DESIGN_RULE::MIN_ACTIVE_HEIGHT;
++    if (width <= 0 || pitch < 470 || ext < 305 || LAYER::FIN != 0) return std::nullopt;
++    auto h = [&](const OutputTrans& t) { return t.nfin <= 0 ? 0 : (t.width > 0 ? std::max(1, static_cast<int>(t.width+0.5)) : unit); };
++    std::vector<int> ph, nh;
++    for (int i=0; i<width; ++i) { ph.push_back(h(place_sol.pmos[i])); nh.push_back(h(place_sol.nmos[i])); }
++    const auto pod = active_polygons(ph,true,height,unit,pitch,gw,ext);
++    const auto nod = active_polygons(nh,false,height,unit,pitch,gw,ext);
++    const int cx = layout_center_x_nm_for_grid_pin(x,pitch);
++    const int track = height-DESIGN_RULE::M1_PITCH*(y+1);
++    std::optional<PlannedContact> plan;
++    if (x%2) {
++        const int i=x/2;
++        if (i<0 || i>=width) return std::nullopt;
++        const auto& p=place_sol.pmos[i]; const auto& n=place_sol.nmos[i];
++        // Splitting different physical gate nets is not implemented safely.
++        if ((p.gate!="dummy" && p.gate!=net) || (n.gate!="dummy" && n.gate!=net) ||
++            (p.gate=="dummy" && n.gate=="dummy")) return std::nullopt;
++        plan = plan_gate_contact(net,cx,track,unit+nh[i],height-unit-ph[i]);
++        if (!plan) return std::nullopt;
++        const Rect guard{cx-320,plan->contact.center_y-320,cx+320,plan->contact.center_y+320};
++        for (const auto& polygon:pod) if (polygon_intersects_rect(polygon,guard)) return std::nullopt;
++        for (const auto& polygon:nod) if (polygon_intersects_rect(polygon,guard)) return std::nullopt;
++    } else {
++        const bool is_p=y<gate_row(row_size), is_n=y>gate_row(row_size);
++        if (!is_p && !is_n) return std::nullopt;
++        const auto& row=is_p ? place_sol.pmos : place_sol.nmos;
++        const int right=x/2, left=right-1;
++        auto matches = [&](int i,bool right_side) { return i>=0 && i<width && row[i].gate!="dummy" &&
++            (right_side ? row[i].right : row[i].left)==net; };
++        int ah=std::max(matches(left,true) ? h(row[left]) : 0, matches(right,false) ? h(row[right]) : 0);
++        if (ah<290) return std::nullopt;
++        const int by=is_p ? height-unit-ah : unit, ty=by+ah;
++        plan=plan_diffusion_contact(net,SiteKind::Diffusion,cx,track,{cx-145,by,cx+145,ty},290);
++        if (!plan) return std::nullopt;
++        const int cy=plan->contact.center_y;
++        const Rect required{cx-145,cy-145,cx+145,cy+145};
++        bool supported=false; for (const auto& polygon:is_p ? pod : nod)
++            if (polygon_contains_rect(polygon,required)) supported=true;
++        if (!supported) return std::nullopt;
++    }
++    // Fixed transistor gate strips are obstacles except the selected gate's
++    // own strip. The conservative rectangle test is intentionally strict.
++    std::vector<Shape> obstacles;
++    for (int i=0;i<width;++i) {
++        const int gx=pitch/2+pitch*i;
++        const std::string gn=place_sol.pmos[i].gate!="dummy" ? place_sol.pmos[i].gate : place_sol.nmos[i].gate;
++        if (gn=="dummy" || ((x%2)!=0 && i==x/2)) continue;
++        obstacles.push_back({Layer::Poly,{gx-gw/2,-DESIGN_RULE::GATE_TIP_VER,
++                                         gx+gw/2,height+DESIGN_RULE::GATE_TIP_VER}});
++    }
++    if (!clear_of_obstacles(plan->contact,obstacles)) return std::nullopt;
++    return plan;
++}
++
+ void Router::add_detailed_routing_formulation(z3::context & c, z3::optimize & opt, bool enable_extension_spacing, int route_accept_stage_add, int keepout_weight_add, bool enable_objectives) {
+ 
+ 	// Variables for detailed routing
+@@ -2470,6 +2558,8 @@
+ 			z3::expr hor_exist = c.bool_val(false);
+ 
+ 			z3::expr is_metal = c.bool_val(false);
++            z3::expr own_metal = c.bool_val(false), other_metal = c.bool_val(false);
++            bool has_named_route = false;
+ 			for (int n = 0; n < num_net_to_connect; n++) {
+ 				if (fpoint.x > 0) {
+ 					if (fpoint.y > 0) left_top_ver_exist = left_top_ver_exist || ver_grid[v_idx(fpoint.x - 1, fpoint.y - 1, 0, n)] == 1;
+@@ -2480,6 +2570,8 @@
+ 					if (fpoint.y < track_num - 1) right_bot_ver_exist = right_bot_ver_exist || ver_grid[v_idx(fpoint.x + 1, fpoint.y, 0, n)] == 1;
+ 				}
+ 				is_metal = is_metal || metal_grid[idx(fpoint.x, fpoint.y, 0, n)] == 1;
++                if (net_order[n] == pin_name) { own_metal = own_metal || metal_grid[idx(fpoint.x,fpoint.y,0,n)] == 1; has_named_route = true; }
++                else other_metal = other_metal || metal_grid[idx(fpoint.x,fpoint.y,0,n)] == 1;
+ 
+ 				if (fpoint.x > 1) hor_exist = hor_exist || (hor_grid[h_idx(fpoint.x - 2, fpoint.y, 0, n)] == 1);
+ 				if (fpoint.x < col_size - 2) hor_exist = hor_exist || (hor_grid[h_idx(fpoint.x + 1, fpoint.y, 0, n)] == 1);
+@@ -2487,13 +2579,156 @@
+ 			}
+ 			z3::expr ver_exist = left_top_ver_exist || left_bot_ver_exist || right_top_ver_exist || right_bot_ver_exist;
+ 			
+-			opt.add(z3::implies(IO_candidates[f_i] == 1, !ver_exist && !is_metal && !hor_exist));
++			if (setting.experimental_sky130_contact_plan)
++                opt.add(z3::implies(IO_candidates[f_i] == 1, !other_metal && (has_named_route ? own_metal : c.bool_val((fpoint.x%2)==1 && bool(make_sky130_contact_plan(pin_name,fpoint.x,fpoint.y))))));
++            else opt.add(z3::implies(IO_candidates[f_i] == 1, !ver_exist && !is_metal && !hor_exist));
+ 			
+ 			f_i++;
+ 
+ 		}
+ 	}
+ 	
++    if (setting.experimental_sky130_contact_plan) {
++        using namespace sky130_contact;
++        sky130_contact_plans.clear();
++        // The legacy emitter's two split-poly segments touch. Reject a mixed-gate
++        // placement until disjoint, rule-checked geometry is planned and emitted.
++        for (int i=0; i<place_sol.cellWidth; ++i) {
++            const auto& pg=place_sol.pmos[i].gate;
++            const auto& ng=place_sol.nmos[i].gate;
++            if (pg!="dummy" && ng!="dummy" && pg!=ng) {
++                std::cout << "SKY130_SPLIT_GATE_UNSUPPORTED column=" << i << std::endl;
++                opt.add(c.bool_val(false));
++            }
++        }
++        Registry registry(c);
++        auto offer = [&](const std::string& net, const Point& pt, const z3::expr& selected) {
++            auto plan=make_sky130_contact_plan(net,pt.x,pt.y);
++            if (!plan) { std::cout << "SKY130_CONTACT_REJECT " << net << " " << pt.x << " " << pt.y << std::endl; opt.add(!selected); return; }
++            const Sky130PlanKey key{net,pt.x,pt.y};
++            const std::string id=net+":"+std::to_string(pt.x)+":"+std::to_string(pt.y);
++            if (registry.offer(opt,id,plan->contact,plan->support,{},selected)) {
++                std::cout << "SKY130_CONTACT_OFFER " << id << " active=" << selected << std::endl;
++                sky130_contact_plans.insert_or_assign(key,*plan);
++            } else std::cout << "SKY130_CONTACT_STACK_REJECT " << id << std::endl;
++        };
++        for (const auto& entry : floating_pins) {
++            const auto& net=entry.first; const auto& groups=entry.second;
++            if (net=="VDD" || net=="VSS" || groups.size()<2) continue;
++            for (std::size_t d=0;d+1<groups.size();++d) {
++                for (const auto& pt:groups[0]) {
++                    const std::string name=net+"_source_"+std::to_string(d)+"_("+std::to_string(pt.x)+", "+std::to_string(pt.y)+")";
++                    offer(net,pt,c.int_const(name.c_str())==1);
++                }
++                for (const auto& pt:groups[d+1]) {
++                    const std::string name=net+"_dest_"+std::to_string(d)+"_("+std::to_string(pt.x)+", "+std::to_string(pt.y)+")";
++                    offer(net,pt,c.int_const(name.c_str())==1);
++                }
++            }
++        }
++        for (const auto& entry : IO_floating_pins) if (entry.second.size()==1) {
++            for (const auto& pt:entry.second[0]) {
++                const std::string name=entry.first+"_point_("+std::to_string(pt.x)+", "+std::to_string(pt.y)+")";
++                offer(entry.first,pt,c.int_const(name.c_str())==1);
++            }
++        }
++        // Each edge is conservatively bounded including the emitter's endpoint
++        // extension. Wires/rail are kept in the same unshifted coordinate system.
++        const int pitch=DESIGN_RULE::GATE_PITCH, height=DESIGN_RULE::CELL_HEIGHT;
++        const int trackpitch=DESIGN_RULE::M1_PITCH;
++        const int half=DESIGN_RULE::M1_WIDTH/2+DESIGN_RULE::M1_V0_EX;
++        for (int ni=0;ni<num_net_to_connect;++ni) {
++            const auto& net=net_order[ni];
++            if (net=="VDD" || net=="VSS") continue;
++            for (int y=0;y<track_num;++y) for (int x=0;x<col_size;++x) {
++                const int cx=layout_center_x_nm_for_grid_pin(x,pitch), cy=height-trackpitch*(y+1);
++                if (x+1<col_size) {
++                    const int nx=layout_center_x_nm_for_grid_pin(x+1,pitch);
++                    registry.offer_metal_wire(net,{cx-half,cy-half,nx+half,cy+half},hor_grid[h_idx(x,y,0,ni)]==1);
++                }
++                if (y+1<track_num) {
++                    const int ny=height-trackpitch*(y+2);
++                    registry.offer_metal_wire(net,{cx-half,ny-half,cx+half,cy+half},ver_grid[v_idx(x,y,0,ni)]==1);
++                }
++            }
++        }
++        // Fixed supply landings follow the emitter's diffusion-slot selection,
++        // not the separate legacy SAT power-column heuristic.
++        auto trans_height = [&](const OutputTrans& t) { return t.nfin <= 0 ? 0 : (t.width > 0 ? std::max(1,static_cast<int>(t.width+0.5)) : DESIGN_RULE::ACTIVE_UNIT); };
++        for (bool is_p : {true,false}) {
++            const auto& row=is_p ? place_sol.pmos : place_sol.nmos;
++            const std::string net=is_p ? "VDD" : "VSS";
++            std::vector<int> hs; for (const auto& t:row) hs.push_back(trans_height(t));
++            const auto polygons=active_polygons(hs,is_p,height,DESIGN_RULE::ACTIVE_UNIT,pitch,
++                DESIGN_RULE::GATE_WIDTH,DESIGN_RULE::MIN_ACTIVE_HEIGHT);
++            for (int i=0;i<=place_sol.cellWidth;++i) {
++                const int last=place_sol.cellWidth-1;
++                const std::string slot = i==0 ? row[0].left : i==place_sol.cellWidth ? row[last].right :
++                    (row[i-1].right!="dummy" ? row[i-1].right : row[i].left);
++                if (slot!=net) continue;
++                const int h = i==0 ? hs[0] : i==place_sol.cellWidth ? hs[last] : std::max(hs[i-1],hs[i]);
++                const int by=is_p ? height-DESIGN_RULE::ACTIVE_UNIT-h : DESIGN_RULE::ACTIVE_UNIT, ty=by+h;
++                const int cx=pitch*i, cy=is_p ? ty-145 : by+145;
++                auto plan=plan_diffusion_contact(net,SiteKind::Power,cx,cy,{cx-145,by,cx+145,ty},290);
++                bool enclosed_in_polygon=false;
++                for (const auto& poly:polygons)
++                    if (polygon_contains_rect(poly,{cx-145,cy-145,cx+145,cy+145})) enclosed_in_polygon=true;
++                std::vector<Shape> gates;
++                for (int j=0;j<place_sol.cellWidth;++j) {
++                    if (place_sol.pmos[j].gate=="dummy" && place_sol.nmos[j].gate=="dummy") continue;
++                    const int gx=pitch/2+pitch*j, gw=DESIGN_RULE::GATE_WIDTH;
++                    gates.push_back({Layer::Poly,{gx-gw/2,-DESIGN_RULE::GATE_TIP_VER,gx+gw/2,height+DESIGN_RULE::GATE_TIP_VER}});
++                }
++                if (!plan || !enclosed_in_polygon || !clear_of_obstacles(plan->contact,gates)) {
++                    std::cout << "SKY130_FIXED_CONTACT_REJECT " << net << " slot=" << i
++                              << " plan=" << bool(plan) << " polygon=" << enclosed_in_polygon
++                              << " gate_clear=" << (plan && clear_of_obstacles(plan->contact,gates)) << std::endl;
++                    opt.add(c.bool_val(false));
++                }
++                else {
++                    std::cout << "SKY130_FIXED_CONTACT_OFFER " << net << " slot=" << i << std::endl;
++                    if (!registry.offer(opt,"fixed:"+net+":"+std::to_string(i),plan->contact,plan->support,{},c.bool_val(true)))
++                        throw std::runtime_error("fixed SKY130 contact rejected");
++                    sky130_contact_plans.insert_or_assign(Sky130PlanKey{net,-1,i},*plan);
++                }
++                const int mh=DESIGN_RULE::M1_WIDTH/2, drop_half=145;
++                const Rect drop = is_p ? Rect{cx-drop_half,height-mh-DESIGN_RULE::M1_PITCH,cx+drop_half,height-mh}
++                                        : Rect{cx-drop_half,mh,cx+drop_half,mh+DESIGN_RULE::M1_PITCH};
++                registry.offer_metal_wire(net,drop,c.bool_val(true));
++            }
++        }
++        const auto bounds=compute_gds_cell_x_bounds(place_sol,pitch,DESIGN_RULE::GATE_WIDTH,
++            DESIGN_RULE::MIN_ACTIVE_HEIGHT,DESIGN_RULE::ACTIVE_UNIT);
++        int nh=0,ph=0; for (const auto& t:place_sol.nmos) nh=std::max(nh,trans_height(t));
++        for (const auto& t:place_sol.pmos) ph=std::max(ph,trans_height(t));
++        const auto layers=plan_fixed_layers(bounds.active_left,bounds.active_right,
++            bounds.cell_right+bounds.origin_shift,height,DESIGN_RULE::ACTIVE_UNIT,nh,ph);
++        if (!layers.feasible) { std::cout << "SKY130_FIXED_LAYER_REJECT" << std::endl; opt.add(c.bool_val(false)); }
++        const int tap_x=bounds.active_right+600;
++        for (bool p_type : {true,false}) {
++            const auto tap=body_tap_plan(p_type,tap_x,height);
++            const auto& rect=tap.contact.support;
++            const Rect guard{rect.x0-270,rect.y0-270,rect.x1+270,rect.y1+270};
++            bool clear=true;
++            auto height_of = [&](const OutputTrans& t) { return t.nfin<=0 ? 0 : (t.width>0 ? std::max(1,static_cast<int>(t.width+0.5)) : DESIGN_RULE::ACTIVE_UNIT); };
++            for (bool row_p : {true,false}) {
++                std::vector<int> heights; const auto& row=row_p ? place_sol.pmos : place_sol.nmos;
++                for (const auto& t:row) heights.push_back(height_of(t));
++                for (const auto& polygon:active_polygons(heights,row_p,height,DESIGN_RULE::ACTIVE_UNIT,pitch,DESIGN_RULE::GATE_WIDTH,DESIGN_RULE::MIN_ACTIVE_HEIGHT))
++                    if (polygon_intersects_rect(polygon,guard)) clear=false;
++            }
++            const auto key=Sky130PlanKey{p_type?"VSS":"VDD",-2,p_type?0:1};
++            if (!clear || !registry.offer(opt,p_type?"fixed:body:VSS":"fixed:body:VDD",tap.contact.contact,tap.contact.support,{},c.bool_val(true))) {
++                std::cout << "SKY130_BODY_TAP_REJECT " << (p_type?"VSS":"VDD") << std::endl; opt.add(c.bool_val(false));
++            } else sky130_contact_plans.insert_or_assign(key,tap.contact);
++        }
++        const int lx=bounds.origin_shift, rx=bounds.cell_right+bounds.origin_shift, mh=DESIGN_RULE::M1_WIDTH/2;
++        registry.offer_metal_wire("VSS",{lx,-mh,rx,mh},c.bool_val(true));
++        registry.offer_metal_wire("VDD",{lx,height-mh,rx,height+mh},c.bool_val(true));
++        registry.add_conflicts(opt);
++        std::cout << "SKY130_EXPERIMENTAL_CONTACT_CANDIDATES " << registry.size() << std::endl;
++    }
++
+ 	// M2 restriction
+ /*
+ 	z3::expr sum_m2 = c.int_val(0);
+@@ -2589,6 +2824,39 @@
+ 	auto is_one = [&](const z3::expr& exp) {
+ 		return m.eval(exp, true).to_string() == "1";
+ 	};
++
++    // The emitter is allowed to consume only contacts selected by this model.
++    // Offered candidates alone are not evidence that their collision constraints
++    // were active. Reconstruct each activation using the exact formulation names.
++    if (setting.experimental_sky130_contact_plan) {
++        std::set<Sky130PlanKey> selected;
++        for (const auto& entry : floating_pins) {
++            const auto& net=entry.first; const auto& groups=entry.second;
++            if (net=="VDD" || net=="VSS" || groups.size()<2) continue;
++            for (std::size_t d=0;d+1<groups.size();++d) {
++                for (const auto& pt:groups[0]) {
++                    const std::string name=net+"_source_"+std::to_string(d)+"_("+std::to_string(pt.x)+", "+std::to_string(pt.y)+")";
++                    if (is_one(c.int_const(name.c_str()))) selected.insert({net,pt.x,pt.y});
++                }
++                for (const auto& pt:groups[d+1]) {
++                    const std::string name=net+"_dest_"+std::to_string(d)+"_("+std::to_string(pt.x)+", "+std::to_string(pt.y)+")";
++                    if (is_one(c.int_const(name.c_str()))) selected.insert({net,pt.x,pt.y});
++                }
++            }
++        }
++        for (const auto& plan:sky130_contact_plans)
++            if (std::get<1>(plan.first)<0) selected.insert(plan.first);
++        for (const auto& entry:IO_floating_pins) {
++            if (entry.second.size()!=1) throw std::runtime_error("invalid SKY130 IO selection group");
++            int count=0;
++            for (const auto& pt:entry.second[0]) {
++                const std::string name=entry.first+"_point_("+std::to_string(pt.x)+", "+std::to_string(pt.y)+")";
++                if (is_one(c.int_const(name.c_str()))) { selected.insert({entry.first,pt.x,pt.y}); ++count; }
++            }
++            if (count!=1) throw std::runtime_error("SKY130 model must select exactly one IO contact");
++        }
++        sky130_contact::retain_selected(sky130_contact_plans,selected);
++    }
+ 
+ 	// Variables for detailed routing
+ 	// metal routing map (x, y, z, n)
+@@ -2875,8 +3143,16 @@
+ 			if (is_one(source_point_exp)) {
+ 				std::string terminal_id;
+ 				const auto candidates = external_pin_candidates.find(pin_name);
+-				if (candidates != external_pin_candidates.end() && !candidates->second.empty())
+-					terminal_id = candidates->second.front().terminal_id;
++				if (candidates != external_pin_candidates.end() && !candidates->second.empty()) {
++                    if (!setting.experimental_sky130_contact_plan) terminal_id = candidates->second.front().terminal_id;
++                    else for (const auto& candidate : candidates->second) {
++                        for (const auto& point : candidate.access_points)
++                            if (point.x == source_point.x && point.y == source_point.y) { terminal_id=candidate.terminal_id; break; }
++                        if (!terminal_id.empty()) break;
++                    }
++                }
++                if (setting.experimental_sky130_contact_plan && terminal_id.empty())
++                    throw std::runtime_error("selected IO has no matching physical terminal");
+ 				select_external_pin(pin_name, {0, source_point.x, source_point.y}, terminal_id);
+ 			} 
+ 		}
+@@ -3524,6 +3800,28 @@
+ 
+ 				auto start = std::chrono::high_resolution_clock::now();
+ 				const z3::check_result attempt_result = opt_holder->check();
++                static bool dumped_core=false;
++                if (setting.experimental_sky130_contact_plan && attempt_result==z3::unsat &&
++                    std::getenv("SKY130_DIAG_UNSAT_CORE") && !dumped_core) {
++                    dumped_core=true;
++                    z3::solver diagnostic(*c_holder);
++                    z3::params diag_params(*c_holder); diag_params.set("timeout",10000u); diagnostic.set(diag_params);
++                    z3::expr_vector assertions=opt_holder->assertions();
++                    for (unsigned i=0;i<assertions.size();++i) {
++                        const auto tag="sky130_core_"+std::to_string(i);
++                        diagnostic.add(assertions[i],c_holder->bool_const(tag.c_str()));
++                    }
++                    const auto status=diagnostic.check();
++                    std::cout << "SKY130_UNSAT_CORE_STATUS " << status << " assertions=" << assertions.size() << std::endl;
++                    if (status==z3::unsat) {
++                        auto core=diagnostic.unsat_core();
++                        for (unsigned i=0;i<core.size();++i) {
++                            const std::string tag=core[i].to_string();
++                            const auto index=static_cast<unsigned>(std::stoul(tag.substr(std::string("sky130_core_").size())));
++                            std::cout << "SKY130_UNSAT_CORE " << tag << " " << assertions[index] << std::endl;
++                        }
++                    }
++                }
+ 				auto end = std::chrono::high_resolution_clock::now();
+ 				attempt_runtime_ms =
+ 					std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
+@@ -3781,6 +4079,43 @@
+ 	};
+ 
+ 	int cell_height = static_cast<int>(DESIGN_RULE::CELL_HEIGHT);
++    auto max_trans_height = [&](const std::vector<OutputTrans>& row) {
++        int h=0; for (const auto& t:row) if (t.nfin>0)
++            h=std::max(h,t.width>0 ? static_cast<int>(t.width+0.5) : static_cast<int>(DESIGN_RULE::ACTIVE_UNIT));
++        return h;
++    };
++    const auto fixed_layers=sky130_contact::plan_fixed_layers(cell_x_bounds.active_left,cell_x_bounds.active_right,
++        cell_x_bounds.cell_right+cell_x_bounds.origin_shift,cell_height,DESIGN_RULE::ACTIVE_UNIT,
++        max_trans_height(place_sol.nmos),max_trans_height(place_sol.pmos));
++    if (setting.experimental_sky130_contact_plan && !fixed_layers.feasible) gds_projection_pass=false;
++
++    if (setting.experimental_sky130_contact_plan) {
++        for (bool p_type : {true,false}) {
++            const auto planned=sky130_contact::body_tap_plan(p_type,cell_x_bounds.active_right+600,cell_height);
++            const auto key=Sky130PlanKey{p_type?"VSS":"VDD",-2,p_type?0:1};
++            const auto found=sky130_contact_plans.find(key);
++            if (found==sky130_contact_plans.end() || found->second.contact.center_x!=planned.contact.contact.center_x ||
++                found->second.contact.center_y!=planned.contact.contact.center_y) {
++                std::cerr << "GDS projection error: missing solver-registered body tap" << std::endl; gds_projection_pass=false; continue;
++            }
++            auto box = [&](int layer,int datatype,const sky130_contact::Rect& r) {
++                out << "BOUNDARY;\nLAYER " << layer << ";\nDATATYPE " << datatype << ";\nXY 5;\n";
++                out << " X: " << gds_x4(r.x0) << "; Y: " << r.y0*4 << ";\n X: " << gds_x4(r.x1) << "; Y: " << r.y0*4 << ";\n";
++                out << " X: " << gds_x4(r.x1) << "; Y: " << r.y1*4 << ";\n X: " << gds_x4(r.x0) << "; Y: " << r.y1*4 << ";\n X: " << gds_x4(r.x0) << "; Y: " << r.y0*4 << ";\nENDEL;\n";
++            };
++            box(planned.implant_layer, p_type?20:44,planned.implant);
++            for (const auto& shape:found->second.contact.shapes) {
++                switch(shape.layer) {
++                case sky130_contact::Layer::Diffusion: box(65,44,shape.rect); break;
++                case sky130_contact::Layer::Licon: box(66,44,shape.rect); break;
++                case sky130_contact::Layer::LocalInterconnect: box(67,20,shape.rect); break;
++                case sky130_contact::Layer::Mcon: box(67,44,shape.rect); break;
++                case sky130_contact::Layer::Metal1: box(68,20,shape.rect); break;
++                default: gds_projection_pass=false; break;
++                }
++            }
++        }
++    }
+ 
+ 	// NWELL: envelope covering PMOS OD (DF.4c overlap >= 0.43um), kept clear
+ 	// of NMOS OD (DF.16 space >= 0.43um).
+@@ -3799,7 +4134,7 @@
+ 	const int h_p_nw = max_od_h_nw(place_sol.pmos);
+ 	const int nmos_od_top_nw = active_unit_nw + h_n_nw;
+ 	const int pmos_od_bot_nw = cell_height - active_unit_nw - h_p_nw;
+-	int nwell_bot = std::max(pmos_od_bot_nw - nw_margin, nmos_od_top_nw + nw_margin);
++	int nwell_bot = setting.experimental_sky130_contact_plan ? fixed_layers.nwell.y0 : std::max(pmos_od_bot_nw - nw_margin, nmos_od_top_nw + nw_margin);
+ 	nwell_bot = std::max(nwell_bot, 0);
+ 	const int nwell_top = cell_height + nw_margin;
+ 
+@@ -3807,11 +4142,11 @@
+ 	out << "LAYER " << static_cast<int>(LAYER::NWELL) << ";" << std::endl;
+ 	out << "DATATYPE " << static_cast<int>(LAYER::NWELL_DT) << ";" << std::endl;
+ 	out << "XY 5;" << std::endl;
+-	out << " X: " << gds_x4(x_gds_shift) << ";		 Y: " << nwell_bot * 4 << ";" << std::endl;
++	out << " X: " << gds_x4(setting.experimental_sky130_contact_plan ? fixed_layers.nwell.x0 : x_gds_shift) << ";		 Y: " << nwell_bot * 4 << ";" << std::endl;
+ 	out << " X: " << x_cell_right * 4 << ";		 Y: " << nwell_bot * 4 << ";" << std::endl;
+ 	out << " X: " << x_cell_right * 4 << ";		 Y: " << nwell_top * 4 << ";" << std::endl;
+-	out << " X: " << gds_x4(x_gds_shift) << ";		 Y: " << nwell_top * 4 << ";" << std::endl;
+-	out << " X: " << gds_x4(x_gds_shift) << ";		 Y: " << nwell_bot * 4 << ";" << std::endl;
++	out << " X: " << gds_x4(setting.experimental_sky130_contact_plan ? fixed_layers.nwell.x0 : x_gds_shift) << ";		 Y: " << nwell_top * 4 << ";" << std::endl;
++	out << " X: " << gds_x4(setting.experimental_sky130_contact_plan ? fixed_layers.nwell.x0 : x_gds_shift) << ";		 Y: " << nwell_bot * 4 << ";" << std::endl;
+ 	out << "ENDEL;" << std::endl;
+ 
+ 
+@@ -3820,11 +4155,11 @@
+ 		out << "LAYER " << static_cast<int>(LAYER::PWELL) << ";" << std::endl;
+ 		out << "DATATYPE " << static_cast<int>(LAYER::PWELL_DT) << ";" << std::endl;
+ 		out << "XY 5;" << std::endl;
+-		out << " X: " << gds_x4(x_gds_shift) << ";		 Y: " << cell_height * 2 << ";" << std::endl;
++		out << " X: " << gds_x4(setting.experimental_sky130_contact_plan ? fixed_layers.nwell.x0 : x_gds_shift) << ";		 Y: " << cell_height * 2 << ";" << std::endl;
+ 		out << " X: " << x_cell_right * 4 << ";		 Y: " << cell_height * 2 << ";" << std::endl;
+ 		out << " X: " << x_cell_right * 4 << ";		 Y: " << 0 << ";" << std::endl;
+-		out << " X: " << gds_x4(x_gds_shift) << ";		 Y: " << 0 << ";" << std::endl;
+-		out << " X: " << gds_x4(x_gds_shift) << ";		 Y: " << cell_height * 2 << ";" << std::endl;
++		out << " X: " << gds_x4(setting.experimental_sky130_contact_plan ? fixed_layers.nwell.x0 : x_gds_shift) << ";		 Y: " << 0 << ";" << std::endl;
++		out << " X: " << gds_x4(setting.experimental_sky130_contact_plan ? fixed_layers.nwell.x0 : x_gds_shift) << ";		 Y: " << cell_height * 2 << ";" << std::endl;
+ 		out << "ENDEL;" << std::endl << std::endl;
+ 	}
+ 
+@@ -3891,17 +4226,21 @@
+ 		const int nmos_od_top = active_unit_i + h_n;
+ 		const int pmos_od_bot = cell_height - active_unit_i - h_p;
+ 
++        const int implant_lx = setting.experimental_sky130_contact_plan ? fixed_layers.nimplant.x0 : x_gds_shift;
++        const int implant_rx4 = setting.experimental_sky130_contact_plan ? gds_x4(fixed_layers.nimplant.x1) : x_cell_right*4;
++        const int implant_ybottom = setting.experimental_sky130_contact_plan ? fixed_layers.nimplant.y0 : 0;
++        const int implant_ytop = setting.experimental_sky130_contact_plan ? fixed_layers.pimplant.y1 : cell_height;
+ 		// NIMPLANT: [cell bottom, min(NMOS OD top + margin, PMOS OD - space)]
+ 		const int ni_top = std::max(0, std::min(nmos_od_top + imp_margin, pmos_od_bot - imp_space));
+ 		out << "BOUNDARY;" << std::endl;
+ 		out << "LAYER " << static_cast<int>(LAYER::NIMPLANT) << ";" << std::endl;
+ 		out << "DATATYPE 0;" << std::endl;
+ 		out << "XY 5;" << std::endl;
+-		out << " X: " << gds_x4(x_gds_shift) << ";		 Y: 0;" << std::endl;
+-		out << " X: " << x_cell_right * 4 << ";		 Y: 0;" << std::endl;
+-		out << " X: " << x_cell_right * 4 << ";		 Y: " << ni_top * 4 << ";" << std::endl;
+-		out << " X: " << gds_x4(x_gds_shift) << ";		 Y: " << ni_top * 4 << ";" << std::endl;
+-		out << " X: " << gds_x4(x_gds_shift) << ";		 Y: 0;" << std::endl;
++		out << " X: " << gds_x4(implant_lx) << ";		 Y: " << implant_ybottom * 4 << ";" << std::endl;
++		out << " X: " << implant_rx4 << ";		 Y: " << implant_ybottom * 4 << ";" << std::endl;
++		out << " X: " << implant_rx4 << ";		 Y: " << ni_top * 4 << ";" << std::endl;
++		out << " X: " << gds_x4(implant_lx) << ";		 Y: " << ni_top * 4 << ";" << std::endl;
++		out << " X: " << gds_x4(implant_lx) << ";		 Y: " << implant_ybottom * 4 << ";" << std::endl;
+ 		out << "ENDEL;" << std::endl << std::endl;
+ 
+ 		// PIMPLANT: [max(PMOS OD bottom - margin, NMOS OD top + space), cell top]
+@@ -3910,11 +4249,11 @@
+ 		out << "LAYER " << static_cast<int>(LAYER::PIMPLANT) << ";" << std::endl;
+ 		out << "DATATYPE 0;" << std::endl;
+ 		out << "XY 5;" << std::endl;
+-		out << " X: " << gds_x4(x_gds_shift) << ";		 Y: " << pi_bot * 4 << ";" << std::endl;
+-		out << " X: " << x_cell_right * 4 << ";		 Y: " << pi_bot * 4 << ";" << std::endl;
+-		out << " X: " << x_cell_right * 4 << ";		 Y: " << cell_height * 4 << ";" << std::endl;
+-		out << " X: " << gds_x4(x_gds_shift) << ";		 Y: " << cell_height * 4 << ";" << std::endl;
+-		out << " X: " << gds_x4(x_gds_shift) << ";		 Y: " << pi_bot * 4 << ";" << std::endl;
++		out << " X: " << gds_x4(implant_lx) << ";		 Y: " << pi_bot * 4 << ";" << std::endl;
++		out << " X: " << implant_rx4 << ";		 Y: " << pi_bot * 4 << ";" << std::endl;
++		out << " X: " << implant_rx4 << ";		 Y: " << implant_ytop * 4 << ";" << std::endl;
++		out << " X: " << gds_x4(implant_lx) << ";		 Y: " << implant_ytop * 4 << ";" << std::endl;
++		out << " X: " << gds_x4(implant_lx) << ";		 Y: " << pi_bot * 4 << ";" << std::endl;
+ 		out << "ENDEL;" << std::endl << std::endl;
+ 	}
+ 
+@@ -3922,7 +4261,7 @@
+ 	// Draw BOUNDARY
+ 	out << "BOUNDARY;" << std::endl;
+ 	out << "LAYER " << static_cast<int>(LAYER::BOUNDARY) << ";" << std::endl;
+-	out << "DATATYPE 0;" << std::endl;
++	out << "DATATYPE " << (setting.experimental_sky130_contact_plan ? static_cast<int>(LAYER::BOUNDARY_DT) : 0) << ";" << std::endl;
+ 	out << "XY 5;" << std::endl;
+ 	out << " X: " << gds_x4(x_gds_shift) << ";		 Y: 0;" << std::endl;
+ 	out << " X: " << x_cell_right * 4 << ";		 Y: 0;" << std::endl;
+@@ -4148,6 +4487,24 @@
+ 	bool is_drawing = false;
+ 	int last_valid_h = 0;
+ 
++    if (setting.experimental_sky130_contact_plan) {
++        std::vector<int> ph, nh;
++        for (int i=0; i<num_gate; ++i) {
++            ph.push_back(active_height_from_trans(place_sol.pmos[i]));
++            nh.push_back(active_height_from_trans(place_sol.nmos[i]));
++        }
++        for (bool is_p : {true, false}) {
++            const auto polygons = sky130_contact::active_polygons(is_p ? ph : nh, is_p,
++                cell_height, active_unit, gate_pitch, gate_width, min_active_height);
++            for (const auto& polygon : polygons) {
++                out << "BOUNDARY;\nLAYER " << static_cast<int>(LAYER::ACTIVE)
++                    << ";\nDATATYPE 0;\nXY " << polygon.size() << ";\n";
++                for (const auto& point : polygon)
++                    out << " X: " << gds_x4(point.x) << "; Y: " << point.y*4 << ";\n";
++                out << "ENDEL;\n";
++            }
++        }
++    } else {
+ 	for (int i = 0; i < num_gate; i++) {
+ 		const int curr_pmos_h = active_height_from_trans(place_sol.pmos[i]);
+ 		if (curr_pmos_h > 0) {
+@@ -4337,6 +4694,8 @@
+ 		}
+ 	}
+ 
++    } // legacy ACTIVE emitter
++
+ 	// Optional VTH / VTL / VTG overlay (per finger column), from rules JSON layer_vth / layer_vtl / layer_vtg.
+ 	auto vt_layer_for = [](vt_class v) -> std::pair<int, int> {
+ 		switch (v) {
+@@ -4352,6 +4711,9 @@
+ 			const auto [vlayer, vdatatype] = vt_layer_for(place_sol.pmos[i].vt);
+ 			if (vlayer > 0) {
+ 				auto [p_by, p_ty] = pmos_active_span(p_h);
++                if (setting.experimental_sky130_contact_plan && place_sol.pmos[i].vt == vt_class::HVT) {
++                    p_by -= 180; p_ty += 180;
++                }
+ 				const int lx = gate_pitch / 2 + gate_pitch * i - gate_width / 2 - min_active_height;
+ 				const int rx = gate_pitch / 2 + gate_pitch * i + gate_width / 2 + min_active_height;
+ 				out << "BOUNDARY;" << std::endl;
+@@ -4615,6 +4977,27 @@
+ 	else {
+ 		// Experimental SKY130 rail contact: OD -> licon -> LI -> mcon -> M1.
+ 		// The caller must keep the landing inside its actual diffusion span.
++        auto emit_registered_power_stack = [&](const std::string& net, int index, int cx, int cy) {
++            const auto found=sky130_contact_plans.find(Sky130PlanKey{net,-1,index});
++            if (found==sky130_contact_plans.end() || found->second.contact.center_x!=cx || found->second.contact.center_y!=cy) {
++                std::cerr << "GDS projection error: fixed power contact differs from solver plan" << std::endl;
++                gds_projection_pass=false; return;
++            }
++            for (const auto& shape:found->second.contact.shapes) {
++                int layer=0, datatype=0;
++                switch (shape.layer) {
++                case sky130_contact::Layer::Licon: layer=66; datatype=44; break;
++                case sky130_contact::Layer::LocalInterconnect: layer=67; datatype=20; break;
++                case sky130_contact::Layer::Mcon: layer=67; datatype=44; break;
++                case sky130_contact::Layer::Metal1: layer=68; datatype=20; break;
++                default: gds_projection_pass=false; continue;
++                }
++                const auto& r=shape.rect;
++                out << "BOUNDARY;\nLAYER " << layer << ";\nDATATYPE " << datatype << ";\nXY 5;\n";
++                out << " X: " << gds_x4(r.x0) << "; Y: " << r.y0*4 << ";\n X: " << gds_x4(r.x1) << "; Y: " << r.y0*4 << ";\n";
++                out << " X: " << gds_x4(r.x1) << "; Y: " << r.y1*4 << ";\n X: " << gds_x4(r.x0) << "; Y: " << r.y1*4 << ";\n X: " << gds_x4(r.x0) << "; Y: " << r.y0*4 << ";\nENDEL;\n";
++            }
++        };
+ 		auto emit_sky130_rail_stack = [&](int cx, int cy) {
+ 			auto box = [&](int layer, int datatype, int half) {
+ 				out << "BOUNDARY;\nLAYER " << layer << ";\nDATATYPE " << datatype << ";\nXY 5;\n";
+@@ -4632,8 +5015,8 @@
+ 		for (int i = 0; i < num_diff; i++) {
+ 			if (pmos_diff[i] == "VDD") {
+ 				auto [active_by, active_ty] = pmos_active_span(pmos_fin[i]);
+-				int lx = gate_pitch * i - DESIGN_RULE::M1_WIDTH/2;
+-				int rx = gate_pitch * i + DESIGN_RULE::M1_WIDTH/2;
++				int lx = gate_pitch * i - (setting.experimental_sky130_contact_plan ? 145 : DESIGN_RULE::M1_WIDTH/2);
++				int rx = gate_pitch * i + (setting.experimental_sky130_contact_plan ? 145 : DESIGN_RULE::M1_WIDTH/2);
+ 
+ 				int ty = cell_height - DESIGN_RULE::M1_WIDTH/2;
+ 				int by = cell_height - DESIGN_RULE::M1_WIDTH/2 -DESIGN_RULE::M1_PITCH;
+@@ -4660,7 +5043,8 @@
+ 					if (active_ty - active_by < 290 || gate_pitch < 470 || min_active_height < 305) {
+ 						std::cerr << "GDS projection error: SKY130 power contact requires 290nm OD and experimental 470nm gate pitch / 305nm endpoint" << std::endl;
+ 						gds_projection_pass = false;
+-					} else emit_sky130_rail_stack(gate_pitch * i, cy);
++					} else if (setting.experimental_sky130_contact_plan) emit_registered_power_stack("VDD",i,gate_pitch*i,cy);
++                    else emit_sky130_rail_stack(gate_pitch * i, cy);
+ 				} else if (!setting.placement_only) {
+ 				out << "BOUNDARY;" << std::endl;
+ 				out << "LAYER " << static_cast<int>(LAYER::V0) << ";" << std::endl;
+@@ -4677,8 +5061,8 @@
+ 
+ 			if (nmos_diff[i] == "VSS") {
+ 				auto [active_by, active_ty] = nmos_active_span(nmos_fin[i]);
+-				int lx = gate_pitch * i - DESIGN_RULE::M1_WIDTH/2;
+-				int rx = gate_pitch * i + DESIGN_RULE::M1_WIDTH/2;
++				int lx = gate_pitch * i - (setting.experimental_sky130_contact_plan ? 145 : DESIGN_RULE::M1_WIDTH/2);
++				int rx = gate_pitch * i + (setting.experimental_sky130_contact_plan ? 145 : DESIGN_RULE::M1_WIDTH/2);
+ 
+ 				int ty = DESIGN_RULE::M1_WIDTH/2 + DESIGN_RULE::M1_PITCH;
+ 				int by = DESIGN_RULE::M1_WIDTH/2;
+@@ -4705,7 +5089,8 @@
+ 					if (active_ty - active_by < 290 || gate_pitch < 470 || min_active_height < 305) {
+ 						std::cerr << "GDS projection error: SKY130 power contact requires 290nm OD and experimental 470nm gate pitch / 305nm endpoint" << std::endl;
+ 						gds_projection_pass = false;
+-					} else emit_sky130_rail_stack(gate_pitch * i, cy);
++					} else if (setting.experimental_sky130_contact_plan) emit_registered_power_stack("VSS",i,gate_pitch*i,cy);
++                    else emit_sky130_rail_stack(gate_pitch * i, cy);
+ 				} else if (!setting.placement_only) {
+ 				out << "BOUNDARY;" << std::endl;
+ 				out << "LAYER " << static_cast<int>(LAYER::V0) << ";" << std::endl;
+@@ -5192,11 +5577,21 @@
+ 						}
+ 					}
+ 
++					if (setting.experimental_sky130_contact_plan) {
++                        const auto planned = sky130_contact_plans.find(Sky130PlanKey{net_name,x,y});
++                        if (planned == sky130_contact_plans.end()) {
++                            std::cerr << "GDS projection error: selected IO has no selected contact plan" << std::endl;
++                            gds_projection_pass = false;
++                            continue;
++                        }
++                        cx = planned->second.contact.center_x;
++                        cy = planned->second.contact.center_y;
++                    }
+ 					assert(route->metal_grid[0][y][x] == 1);
+ 
+ 					// Diffusion pins reuse the S/D V0 emitted by the complete-route
+ 					// projection below; only a gate pin needs this poly V0.
+-					if (selected_is_gate) {
++					if (selected_is_gate && !setting.experimental_sky130_contact_plan) {
+                         // SKY130 gate access: a real poly -> licon -> LI -> mcon -> M1
+                         // stack. Only the selected, verified bare-poly terminal is
+                         // handled here; S/D and other V0 sites remain separate work.
+@@ -5238,6 +5633,7 @@
+                         }
+ 					}
+ 
++					if (!setting.experimental_sky130_contact_plan) {
+ 					// Pad base height: just cover the V0 (the V0 sits at the OD gap
+ 					// centre, which may be off-track, so the old "half track pitch
+ 					// to the neighbour track" base no longer applies). The neighbour
+@@ -5312,6 +5708,7 @@
+ 					out << " X: " << gds_x4((cx - m1_width / 2)) << ";		 Y: " << (cy - io_pin_height_bot) * 4 << ";" << std::endl;
+ 					out << " X: " << gds_x4((cx - m1_width / 2)) << ";		 Y: " << (cy + io_pin_height_top) * 4 << ";" << std::endl;
+ 					out << "ENDEL;" << std::endl << std::endl;
++					}
+ 					emit_m1_net_label_once(net_name, cx, cy);
+ 
+ 				}
+@@ -5458,6 +5855,28 @@
+ 			for (int y = 0; y < row_size; y++) {
+ 				for (int x = 0; x < col_size; x++) {
+ 					if (route->via_grid[0][y][x] == 1) {
++                        if (setting.experimental_sky130_contact_plan) {
++                            const auto found=sky130_contact_plans.find(Sky130PlanKey{net_name,x,y});
++                            if (found==sky130_contact_plans.end()) {
++                                std::cerr << "GDS projection error: missing solver-approved SKY130 contact plan" << std::endl;
++                                gds_projection_pass=false;
++                            } else for (const auto& shape:found->second.contact.shapes) {
++                                int layer=0, datatype=0;
++                                switch (shape.layer) {
++                                case sky130_contact::Layer::Poly: layer=66; datatype=20; break;
++                                case sky130_contact::Layer::Npc: layer=95; datatype=20; break;
++                                case sky130_contact::Layer::Licon: layer=66; datatype=44; break;
++                                case sky130_contact::Layer::LocalInterconnect: layer=67; datatype=20; break;
++                                case sky130_contact::Layer::Mcon: layer=67; datatype=44; break;
++                                case sky130_contact::Layer::Metal1: layer=68; datatype=20; break;
++                                default: gds_projection_pass=false; continue;
++                                }
++                                const auto& r=shape.rect;
++                                out << "BOUNDARY;\nLAYER " << layer << ";\nDATATYPE " << datatype << ";\nXY 5;\n";
++                                out << " X: " << gds_x4(r.x0) << "; Y: " << r.y0*4 << ";\n X: " << gds_x4(r.x1) << "; Y: " << r.y0*4 << ";\n";
++                                out << " X: " << gds_x4(r.x1) << "; Y: " << r.y1*4 << ";\n X: " << gds_x4(r.x0) << "; Y: " << r.y1*4 << ";\n X: " << gds_x4(r.x0) << "; Y: " << r.y0*4 << ";\nENDEL;\n";
++                            }
++                        } else {
+ 						int cy = track_y[y];
+ 						int cx = layout_center_x_nm_for_grid_pin(x, gate_pitch);
+ 
+@@ -5478,6 +5897,7 @@
+ 						out << " X: " << gds_x4((cx - v0_width / 2)) << ";		 Y: " << (cy + v0_width / 2) * 4 << ";" << std::endl;
+ 						out << "ENDEL;" << std::endl << std::endl;
+ 						if (is_gate_contact_v0(y, x)) draw_gate_patch_at_v0(cx, cy);
++                        }
+ 					}
+ 					if (route->via_grid[1][y][x] == 1) {
+ 						int cy = track_y[y];
+@@ -7219,6 +7639,8 @@
+ // print_result / generate_ascii / ascii_to_gdsii are reused unchanged.
+ // ============================================================================
+ bool Router::route_candidate_sat() {
++    if (setting.experimental_sky130_contact_plan)
++        throw std::runtime_error("experimental SKY130 contact plan requires detailed z3_flow");
+     num_layer = 2;  // M1, M2
+     const int R = row_size, C = col_size, L = num_layer;
+     const int RC = R * C;
+--- a/src/main.cpp
++++ b/src/main.cpp
+@@ -474,6 +474,12 @@
+     setting.routing_last_resort_route_accept_add = config.value("routing_last_resort_route_accept_add", 10);
+     setting.routing_last_resort_timeout_ms = config.value("routing_last_resort_timeout_ms", 150 * 60000);
+     setting.routing_algorithm = config.value("routing_algorithm", "candidate_sat");
++    setting.experimental_sky130_contact_plan = config.value("experimental_sky130_contact_plan", false);
++    if (setting.experimental_sky130_contact_plan &&
++        (setting.tech != "sky130" || setting.routing_algorithm != "z3_flow")) {
++        std::cerr << "ERROR: experimental_sky130_contact_plan requires tech sky130 and routing_algorithm z3_flow" << std::endl;
++        exit(1);
++    }
+     setting.pathfinder_max_iterations = config.value("pathfinder_max_iterations", 30);
+     setting.pathfinder_present_cost = config.value("pathfinder_present_cost", 8.0);
+     setting.pathfinder_history_cost = config.value("pathfinder_history_cost", 2.0);
+--- a/include/setting.h
++++ b/include/setting.h
+@@ -63,6 +63,7 @@
+     // Routing engine selection: "candidate_sat" (new: A* candidates + SAT pick)
+     // or "z3_flow" (legacy full-grid multi-commodity-flow SMT).
+     std::string routing_algorithm = "candidate_sat";
++    bool experimental_sky130_contact_plan = false;
+     /// Rule file passed on the command line. Retained so routing technology is
+     /// built from the same authoritative PDK source as the legacy emitter.
+     std::string routing_rules_path;
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -200,3 +200,13 @@
+         ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+ endif()
+ 
++add_executable(sky130_contact_geometry_test sky130_contact_geometry_test.cpp)
++target_include_directories(sky130_contact_geometry_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include)
++add_test(NAME sky130_contact_geometry_test COMMAND sky130_contact_geometry_test)
++
++add_executable(sky130_contact_registry_test sky130_contact_registry_test.cpp)
++target_include_directories(sky130_contact_registry_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include)
++target_link_libraries(sky130_contact_registry_test PRIVATE ${Z3_LIBRARY})
++add_test(NAME sky130_contact_registry_test COMMAND sky130_contact_registry_test)
++target_compile_options(sky130_contact_geometry_test PRIVATE -UNDEBUG)
++target_compile_options(sky130_contact_registry_test PRIVATE -UNDEBUG)
+--- a/include/Router.h
++++ b/include/Router.h
+@@ -12,6 +12,9 @@
+ #include "RoutingAlgorithm.h"
+ #include "TerminalExtractor.h"
+ #include "PowerProjectionPlan.h"
++#include "Sky130GeometryPlan.h"
++#include <map>
++#include <tuple>
+ #include <limits>
+ 
+ struct PathfinderProbeOptions {
+@@ -129,6 +132,9 @@
+ void setPDK(const std::string& tech);
+ 
+ class Router {
++    using Sky130PlanKey = std::tuple<std::string,int,int>;
++    std::map<Sky130PlanKey, sky130_contact::PlannedContact> sky130_contact_plans;
++    std::optional<sky130_contact::PlannedContact> make_sky130_contact_plan(const std::string&, int, int);
+ public:
+ 
+     using Grid2D = std::vector<std::vector<int>>;
+--- /dev/null
++++ b/include/Sky130ContactGeometry.h
+@@ -0,0 +1,127 @@
++#pragma once
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++// Experimental geometry primitives. These do not themselves establish a DRC
++// or LVS pass. Coordinates are integer nanometres on SKY130's 5 nm grid.
++namespace sky130_contact {
++struct Rect { int x0, y0, x1, y1; };
++enum class Layer { Licon, LocalInterconnect, Mcon, Metal1, Poly, Diffusion, Npc };
++struct Shape { Layer layer; Rect rect; };
++enum class SiteKind { Gate, Diffusion, Power, BodyTap };
++struct Candidate {
++    std::string net;
++    SiteKind kind;
++    int center_x, center_y;
++    std::vector<Shape> shapes;
++};
++inline bool valid_rect(const Rect& r) { return r.x0 < r.x1 && r.y0 < r.y1; }
++inline bool on_grid(const Rect& r) {
++    return r.x0 % 5 == 0 && r.y0 % 5 == 0 && r.x1 % 5 == 0 && r.y1 % 5 == 0;
++}
++inline bool enclosed(const Rect& outer, const Rect& inner, int margin) {
++    return margin >= 0 && valid_rect(outer) && valid_rect(inner) &&
++        static_cast<std::int64_t>(outer.x0) + margin <= inner.x0 &&
++        static_cast<std::int64_t>(outer.y0) + margin <= inner.y0 &&
++        static_cast<std::int64_t>(outer.x1) - margin >= inner.x1 &&
++        static_cast<std::int64_t>(outer.y1) - margin >= inner.y1;
++}
++// Euclidean edge clearance; touching is a collision even for zero clearance.
++inline bool clearance_conflict(const Rect& a, const Rect& b, int clearance) {
++    if (!valid_rect(a) || !valid_rect(b) || clearance < 0) return true;
++    const std::int64_t dx = a.x1 < b.x0 ? static_cast<std::int64_t>(b.x0) - a.x1 :
++                            b.x1 < a.x0 ? static_cast<std::int64_t>(a.x0) - b.x1 : 0;
++    const std::int64_t dy = a.y1 < b.y0 ? static_cast<std::int64_t>(b.y0) - a.y1 :
++                            b.y1 < a.y0 ? static_cast<std::int64_t>(a.y0) - b.y1 : 0;
++    if (dx == 0 && dy == 0) return true;
++    // Bounds avoid squaring integer differences outside this PDK-scale check.
++    if (dx >= clearance || dy >= clearance) return false;
++    return dx * dx + dy * dy < static_cast<std::int64_t>(clearance) * clearance;
++}
++// Conservative symmetric enclosure checks; caller must separately check
++// transistor identity, cross-layer obstacles, boundaries, and all DRC rules.
++inline bool stack_enclosed(const Candidate& c, const Rect& support) {
++    const Rect* lic = nullptr; const Rect* li = nullptr;
++    const Rect* mc = nullptr; std::vector<const Rect*> metals;
++    for (const auto& shape : c.shapes) {
++        if (!valid_rect(shape.rect) || !on_grid(shape.rect)) return false;
++        const Rect** target = nullptr;
++        switch (shape.layer) {
++        case Layer::Licon: target = &lic; break;
++        case Layer::LocalInterconnect: target = &li; break;
++        case Layer::Mcon: target = &mc; break;
++        case Layer::Metal1: metals.push_back(&shape.rect); break;
++        default: break;
++        }
++        if (target) { if (*target) return false; *target = &shape.rect; }
++    }
++    if (!lic || !li || !mc || metals.empty()) return false;
++    if (lic->x1 - lic->x0 != 170 || lic->y1 - lic->y0 != 170 ||
++        mc->x1 - mc->x0 != 170 || mc->y1 - mc->y0 != 170) return false;
++    const int support_margin = c.kind == SiteKind::Gate ? 80 :
++                               c.kind == SiteKind::BodyTap ? 120 : 60;
++    bool metal_pad=false;
++    for (const auto* metal:metals) if (enclosed(*metal,*mc,60)) metal_pad=true;
++    return enclosed(support, *lic, support_margin) && enclosed(*li, *lic, 80) &&
++           enclosed(*li, *mc, 0) && metal_pad;
++}
++inline int same_layer_clearance(Layer layer) {
++    switch (layer) {
++    case Layer::Licon: return 170;
++    case Layer::LocalInterconnect: return 170;
++    case Layer::Mcon: return 190;
++    case Layer::Metal1: return 140;
++    case Layer::Poly: return 210;
++    case Layer::Diffusion: return 270;
++    case Layer::Npc: return 270;
++    }
++    return -1;
++}
++// Obstacles must exclude the candidate's own supporting polygon and include
++// all unrelated layers. Conservative poly-contact clearance uses the larger
++// p-diffusion requirement. Additional PDK checks remain necessary.
++inline bool clear_of_obstacles(const Candidate& c, const std::vector<Shape>& obstacles) {
++    for (const auto& own : c.shapes) for (const auto& other : obstacles) {
++        int required = -1;
++        if (own.layer == other.layer) required = same_layer_clearance(own.layer);
++        if (own.layer == Layer::Licon && other.layer == Layer::Poly && c.kind != SiteKind::Gate) required = 55;
++        if (own.layer == Layer::Licon && other.layer == Layer::Diffusion && c.kind == SiteKind::Gate) required = 235;
++        // Conservative NPC-to-device-gate clearance: all OD is an obstacle.
++        if (own.layer == Layer::Npc && other.layer == Layer::Diffusion) required = 90;
++        if (required >= 0 && clearance_conflict(own.rect, other.rect, required)) return false;
++    }
++    return true;
++}
++inline bool candidate_conflict(const Candidate& a, const Candidate& b) {
++    const bool same_net = !a.net.empty() && a.net == b.net;
++    for (const auto& x : a.shapes) for (const auto& y : b.shapes) {
++        if (x.layer == y.layer) {
++            // Exact identical same-net, same-kind geometry describes one
++            // physical cut/support even when offered from multiple grid sites.
++            if (same_net && a.kind==b.kind && x.rect.x0==y.rect.x0 && x.rect.y0==y.rect.y0 &&
++                x.rect.x1==y.rect.x1 && x.rect.y1==y.rect.y1) continue;
++            // Same-net conductors may merge only when physically touching.
++            const bool conductor = x.layer == Layer::LocalInterconnect || x.layer == Layer::Metal1;
++            if (same_net && conductor && clearance_conflict(x.rect, y.rect, 0)) continue;
++            if (clearance_conflict(x.rect, y.rect, same_layer_clearance(x.layer))) return true;
++        }
++        // Apply cross-layer rules symmetrically to dynamically selected supports.
++        const auto cross = [](const Shape& contact, SiteKind kind, const Shape& obstacle) {
++            if (contact.layer == Layer::Npc && obstacle.layer == Layer::Diffusion)
++                return clearance_conflict(contact.rect, obstacle.rect, 90);
++            if (contact.layer == Layer::Npc && obstacle.layer == Layer::Licon && kind == SiteKind::Gate)
++                return clearance_conflict(contact.rect, obstacle.rect, 0);
++            if (contact.layer != Layer::Licon) return false;
++            if (obstacle.layer == Layer::Poly && kind != SiteKind::Gate)
++                return clearance_conflict(contact.rect, obstacle.rect, 55);
++            if (obstacle.layer == Layer::Diffusion && kind == SiteKind::Gate)
++                return clearance_conflict(contact.rect, obstacle.rect, 235);
++            return false;
++        };
++        if (cross(x, a.kind, y) || cross(y, b.kind, x)) return true;
++    }
++    return false;
++}
++} // namespace sky130_contact
+--- /dev/null
++++ b/include/Sky130ContactRegistry.h
+@@ -0,0 +1,121 @@
++#pragma once
++#include "Sky130ContactGeometry.h"
++#include <stdexcept>
++#include <map>
++#include <iostream>
++#include <set>
++#include <string>
++#include <vector>
++#include <z3++.h>
++
++namespace sky130_contact {
++// Fail closed when a solved activation has no corresponding offered geometry.
++// An inactive offered candidate must never become eligible for GDS emission.
++template <typename Key, typename Value>
++void retain_selected(std::map<Key,Value>& plans, const std::set<Key>& selected) {
++    for (auto it=plans.begin(); it!=plans.end();) {
++        if (!selected.count(it->first)) it=plans.erase(it); else ++it;
++    }
++    for (const auto& key:selected)
++        if (!plans.count(key)) throw std::runtime_error("selected contact lacks validated geometry");
++}
++// Owned by a single solver invocation: no z3 expression may outlive its context.
++class Registry {
++    struct Entry {
++        std::string id;
++        Candidate geometry;
++        z3::expr active;
++        Entry(std::string key, Candidate value, const z3::expr& a)
++            : id(std::move(key)), geometry(std::move(value)), active(a) {}
++    };
++    z3::context& context_;
++    std::vector<Entry> entries_;
++    bool sealed_ = false;
++    struct Wire { std::string net; Rect rect; z3::expr active;
++        Wire(std::string n, Rect r, const z3::expr& a) : net(std::move(n)), rect(r), active(a) {} };
++    std::vector<Wire> wires_;
++    static bool same_geometry(const Candidate& a, const Candidate& b) {
++        if (a.net != b.net || a.kind != b.kind || a.center_x != b.center_x ||
++            a.center_y != b.center_y || a.shapes.size() != b.shapes.size()) return false;
++        for (std::size_t i = 0; i < a.shapes.size(); ++i) {
++            const auto& x = a.shapes[i]; const auto& y = b.shapes[i];
++            if (x.layer != y.layer || x.rect.x0 != y.rect.x0 || x.rect.y0 != y.rect.y0 ||
++                x.rect.x1 != y.rect.x1 || x.rect.y1 != y.rect.y1) return false;
++        }
++        return true;
++    }
++    void add(const std::string& id, Candidate geometry, const z3::expr& active) {
++        if (id.empty() || !active.is_bool() || &active.ctx() != &context_)
++            throw std::invalid_argument("invalid contact candidate activation");
++        for (auto& e : entries_) if (e.id == id) {
++            if (!same_geometry(e.geometry, geometry)) throw std::invalid_argument("contact site geometry mismatch");
++            e.active = e.active || active;
++            return;
++        }
++        entries_.emplace_back(id, std::move(geometry), active);
++    }
++public:
++    explicit Registry(z3::context& c) : context_(c) {}
++    // A rejected candidate must also be disabled in the solver, rather than
++    // merely disappearing from the collision set while remaining selectable.
++    template<class Solver> bool offer(Solver& solver, const std::string& id,
++                                      Candidate geometry, const Rect& support,
++                                      const std::vector<Shape>& obstacles, const z3::expr& active) {
++        if (sealed_) throw std::logic_error("contact registry already sealed");
++        if (id.empty() || !active.is_bool() || &active.ctx() != &context_)
++            throw std::invalid_argument("invalid contact candidate activation");
++        if (geometry.net.empty() || geometry.center_x % 5 != 0 || geometry.center_y % 5 != 0 ||
++            !stack_enclosed(geometry, support) || !clear_of_obstacles(geometry, obstacles)) {
++            solver.add(!active);
++            return false;
++        }
++        add(id, std::move(geometry), active);
++        return true;
++    }
++    // Register each actual emitted M1 wire edge or static rail before sealing.
++    // Rectangles must use the same layout coordinates as candidate shapes.
++    void offer_metal_wire(std::string net, Rect rect, const z3::expr& active) {
++        if (sealed_) throw std::logic_error("contact registry already sealed");
++        if (net.empty() || !valid_rect(rect) || !on_grid(rect) ||
++            !active.is_bool() || &active.ctx() != &context_)
++            throw std::invalid_argument("invalid M1 wire");
++        wires_.emplace_back(std::move(net), rect, active);
++    }
++    template<class Solver> void add_conflicts(Solver& solver) {
++        if (sealed_) throw std::logic_error("contact registry already sealed");
++        sealed_ = true;
++        for (std::size_t i = 0; i < entries_.size(); ++i)
++            for (std::size_t j = i + 1; j < entries_.size(); ++j)
++                if (candidate_conflict(entries_[i].geometry, entries_[j].geometry)) {
++                    std::cout << "SKY130_CANDIDATE_CONFLICT " << entries_[i].id << " " << entries_[j].id << std::endl;
++                    solver.add(!(entries_[i].active && entries_[j].active));
++                }
++        for (const auto& e : entries_) for (const auto& w : wires_) {
++            for (const auto& shape : e.geometry.shapes) {
++                if (shape.layer != Layer::Metal1) continue;
++                if (e.geometry.net == w.net) {
++                    if (clearance_conflict(shape.rect, w.rect, 0)) continue;
++                    // Exempt only a fixed conductor that fills the entire pad
++                    // facing edge through the gap: a narrow bridge would leave
++                    // an unchecked notch despite establishing connectivity.
++                    bool bridged=false;
++                    for (const auto& bridge:wires_)
++                        if (bridge.net==w.net && bridge.active.is_true() &&
++                            clearance_conflict(shape.rect,bridge.rect,0) &&
++                            clearance_conflict(w.rect,bridge.rect,0) &&
++                            ((bridge.rect.x0<=shape.rect.x0 && bridge.rect.x1>=shape.rect.x1 &&
++                              (shape.rect.y1<=w.rect.y0 || w.rect.y1<=shape.rect.y0)) ||
++                             (bridge.rect.y0<=shape.rect.y0 && bridge.rect.y1>=shape.rect.y1 &&
++                              (shape.rect.x1<=w.rect.x0 || w.rect.x1<=shape.rect.x0)))) { bridged=true; break; }
++                    if (bridged) continue;
++                }
++                if (clearance_conflict(shape.rect, w.rect, 140)) {
++                    if (w.active.is_true()) std::cout << "SKY130_FIXED_WIRE_CONFLICT " << e.id << " rail=" << w.net << " rect=" << w.rect.x0 << "," << w.rect.y0 << "," << w.rect.x1 << "," << w.rect.y1 << std::endl;
++                    solver.add(!(e.active && w.active)); break;
++                }
++            }
++        }
++    }
++    std::size_t size() const { return entries_.size(); }
++};
++} // namespace sky130_contact
+--- /dev/null
++++ b/include/Sky130GeometryPlan.h
+@@ -0,0 +1,52 @@
++#pragma once
++#include "Sky130ContactGeometry.h"
++#include <algorithm>
++#include <optional>
++
++namespace sky130_contact {
++// A plan is the exact geometry intended for one selected contact. The caller
++// constructs it before solving and must emit these shapes without reprojecting.
++struct PlannedContact {
++    Candidate contact;
++    Rect support;
++    std::optional<Rect> metal_stub;
++};
++
++inline std::optional<PlannedContact> plan_diffusion_contact(
++    const std::string& net, SiteKind kind, int cx, int track_y, const Rect& diffusion,
++    int stub_width) {
++    if ((kind != SiteKind::Diffusion && kind != SiteKind::Power && kind != SiteKind::BodyTap) ||
++        !valid_rect(diffusion) || stub_width != 290 ||
++        diffusion.y1 - diffusion.y0 < 290) return std::nullopt;
++    const int cy = std::clamp(track_y, diffusion.y0 + 145, diffusion.y1 - 145);
++    Candidate c{net, kind, cx, cy, {
++        {Layer::Licon, {cx-85,cy-85,cx+85,cy+85}},
++        {Layer::LocalInterconnect, {cx-165,cy-165,cx+165,cy+165}},
++        {Layer::Mcon, {cx-85,cy-85,cx+85,cy+85}},
++        {Layer::Metal1, {cx-145,std::min(cy,track_y)-145,cx+145,std::max(cy,track_y)+145}}}};
++    if (net.empty() || cx % 5 || cy % 5 || !stack_enclosed(c, diffusion)) return std::nullopt;
++    std::optional<Rect> stub;
++    if (cy != track_y) stub = c.shapes.back().rect;
++    if (stub && (!valid_rect(*stub) || !on_grid(*stub))) return std::nullopt;
++    return PlannedContact{std::move(c), diffusion, stub};
++}
++inline std::optional<PlannedContact> plan_gate_contact(
++    const std::string& net, int cx, int track_y, int lower_od_top, int upper_od_bottom) {
++    if (upper_od_bottom <= lower_od_top || (upper_od_bottom+lower_od_top) % 2) return std::nullopt;
++    // Highest manufacturing-grid position preserving 235 nm contact-to-OD clearance.
++    const int cy = ((upper_od_bottom-320)/5)*5;
++    if (cy-320 < lower_od_top) return std::nullopt;
++    Rect poly{cx-165,cy-165,cx+165,cy+165};
++    Candidate c{net,SiteKind::Gate,cx,cy,{{Layer::Poly,poly},
++        {Layer::Npc,{cx-185,cy-185,cx+185,cy+185}},
++        {Layer::Licon,{cx-85,cy-85,cx+85,cy+85}},
++        {Layer::LocalInterconnect,{cx-165,cy-165,cx+165,cy+165}},
++        {Layer::Mcon,{cx-85,cy-85,cx+85,cy+85}},
++        {Layer::Metal1,{cx-145,std::min(cy,track_y)-145,cx+145,std::max(cy,track_y)+145}}}};
++    if (net.empty() || cx%5 || cy%5 || poly.y0 < lower_od_top || poly.y1 > upper_od_bottom ||
++        !stack_enclosed(c,poly)) return std::nullopt;
++    std::optional<Rect> stub;
++    if (cy != track_y) stub = c.shapes.back().rect;
++    return PlannedContact{std::move(c),poly,stub};
++}
++} // namespace sky130_contact
+--- /dev/null
++++ b/include/Sky130ActivePlan.h
+@@ -0,0 +1,84 @@
++#pragma once
++#include "Sky130ContactGeometry.h"
++#include <algorithm>
++#include <vector>
++
++namespace sky130_contact {
++struct XY { int x, y; };
++using Polygon = std::vector<XY>;
++// Produce the same stepped ACTIVE outline used by the planar emitter, in
++// unshifted nanometres. A zero height is a dummy and terminates the run.
++inline std::vector<Polygon> active_polygons(const std::vector<int>& heights, bool pmos,
++                                          int cell_height, int active_unit, int gate_pitch,
++                                          int gate_width, int min_active_height) {
++    std::vector<Polygon> result;
++    Polygon top, bottom;
++    const int gate_to_active = gate_pitch-gate_width-min_active_height;
++    int last = 0; bool drawing = false;
++    auto span = [&](int h) { int by = pmos ? cell_height-active_unit-h : active_unit;
++                              return std::pair<int,int>{by,by+h}; };
++    auto append = [&](int x, int h) { auto [by,ty]=span(h); top.push_back({x,ty}); bottom.push_back({x,by}); };
++    auto finish = [&]() { Polygon p=top; for (auto i=bottom.rbegin(); i!=bottom.rend(); ++i) p.push_back(*i);
++                           if (!p.empty()) { p.push_back(p.front()); result.push_back(std::move(p)); }
++                           top.clear(); bottom.clear(); drawing=false; };
++    for (std::size_t i=0; i<heights.size(); ++i) {
++        const int h=heights[i];
++        if (h>0) {
++            if (!drawing) { append(gate_pitch/2+gate_pitch*i-gate_width/2-min_active_height,h); drawing=true; }
++            else if (last != h) {
++                const int x=gate_pitch/2+gate_pitch*i-gate_width/2-(last<h ? min_active_height : gate_to_active);
++                append(x,last); append(x,h);
++            }
++            last=h;
++        } else if (drawing) {
++            append(gate_pitch/2+gate_pitch*i-gate_width/2-gate_to_active,last); finish();
++        }
++        if (i+1==heights.size() && drawing) {
++            append(gate_pitch/2+gate_pitch*i+gate_width/2+min_active_height,last); finish();
++        }
++    }
++    return result;
++}
++// Exact containment of an axis-aligned rectangle in a simple Manhattan polygon.
++// Check each open vertical slab and every y interval, never its bounding box.
++inline bool polygon_contains_rect(const Polygon& p, const Rect& r) {
++    if (!valid_rect(r) || p.size()<4 || p.front().x!=p.back().x || p.front().y!=p.back().y) return false;
++    std::vector<int> xs{r.x0,r.x1};
++    for (const auto& v:p) if (v.x>r.x0 && v.x<r.x1) xs.push_back(v.x);
++    std::sort(xs.begin(),xs.end()); xs.erase(std::unique(xs.begin(),xs.end()),xs.end());
++    for (std::size_t i=1; i<xs.size(); ++i) {
++        const long long mid2=static_cast<long long>(xs[i-1])+xs[i];
++        std::vector<int> ys;
++        for (std::size_t j=1; j<p.size(); ++j) {
++            const XY a=p[j-1], b=p[j];
++            if (a.x!=b.x && a.y!=b.y) return false;
++            if (a.y==b.y && 2LL*std::min(a.x,b.x)<mid2 && mid2<2LL*std::max(a.x,b.x)) ys.push_back(a.y);
++        }
++        std::sort(ys.begin(),ys.end());
++        if (ys.size()%2) return false;
++        bool covered=false;
++        for (std::size_t k=1; k<ys.size(); k+=2) if (ys[k-1]<=r.y0 && ys[k]>=r.y1) covered=true;
++        if (!covered) return false;
++    }
++    return true;
++}
++inline bool polygon_intersects_rect(const Polygon& p, const Rect& r) {
++    if (!valid_rect(r) || p.size()<4) return true;
++    std::vector<int> xs{r.x0,r.x1};
++    for (const auto& v:p) if (v.x>r.x0 && v.x<r.x1) xs.push_back(v.x);
++    std::sort(xs.begin(),xs.end()); xs.erase(std::unique(xs.begin(),xs.end()),xs.end());
++    for (std::size_t i=1; i<xs.size(); ++i) {
++        const long long mid2=static_cast<long long>(xs[i-1])+xs[i];
++        std::vector<int> ys;
++        for (std::size_t j=1; j<p.size(); ++j) {
++            const XY a=p[j-1],b=p[j];
++            if (a.x!=b.x && a.y!=b.y) return true;
++            if (a.y==b.y && 2LL*std::min(a.x,b.x)<mid2 && mid2<2LL*std::max(a.x,b.x)) ys.push_back(a.y);
++        }
++        std::sort(ys.begin(),ys.end()); if (ys.size()%2) return true;
++        for (std::size_t k=1; k<ys.size(); k+=2)
++            if (ys[k-1]<r.y1 && ys[k]>r.y0) return true;
++    }
++    return false;
++}
++} // namespace sky130_contact
+--- /dev/null
++++ b/include/Sky130BodyTapPlan.h
+@@ -0,0 +1,28 @@
++#pragma once
++#include "Sky130GeometryPlan.h"
++namespace sky130_contact {
++// Experimental layout geometry; the PDK decks and extraction remain authoritative.
++struct BodyTapPlan { PlannedContact contact; Rect implant; int implant_layer; };
++inline BodyTapPlan body_tap_plan(bool p_type, int cx, int height) {
++    // Relative to bottom rail or reflected about the top rail.
++    auto rr=[&](int x0,int y0,int x1,int y1) {
++        return p_type ? Rect{cx+x0,y0,cx+x1,y1} : Rect{cx+x0,height-y1,cx+x1,height-y0};
++    };
++    // Both body taps are distinct from device OD. A continuous LI rail connects
++    // the body LICON to a separate MCON at the associated supply rail.
++    // In the 7-track profile shift the upper active tap toward its rail;
++    // its LI drop and rail MCON remain fixed, preserving the real connection.
++    const int shift = !p_type && height==2100 ? 110 : 0;
++    auto up=[&](Rect r) { r.y0+=shift; r.y1+=shift; return r; };
++    const Rect tap=up(rr(-205,320,205,845));
++    const Rect implant=up(rr(-330,195,330,970));
++    const Rect lic=up(rr(-85,555,85,725));
++    const Rect li=rr(-165,15,165,805);
++    const Rect mcon=rr(-85,15,85,185);
++    const Rect m1=rr(-145,-45,145,245);
++    Candidate c{p_type?"VSS":"VDD",SiteKind::BodyTap,cx,(p_type?640:height-640)+shift,
++        {{Layer::Diffusion,tap},{Layer::Licon,lic},{Layer::LocalInterconnect,li},
++         {Layer::Mcon,mcon},{Layer::Metal1,m1}}};
++    return {{std::move(c),tap,std::nullopt},implant,p_type?94:93};
++}
++} // namespace sky130_contact
+--- /dev/null
++++ b/include/Sky130FixedLayerPlan.h
+@@ -0,0 +1,25 @@
++#pragma once
++#include "Sky130BodyTapPlan.h"
++#include <algorithm>
++namespace sky130_contact {
++struct FixedLayerPlan { Rect nwell, nimplant, pimplant; bool feasible; };
++inline FixedLayerPlan plan_fixed_layers(int left,int right,int cell_right,int height,int unit,int nh,int ph) {
++    const int n_top=unit+nh, p_bot=height-unit-ph;
++    const int well_bot=std::max(0,std::max(p_bot-430,n_top+430));
++    const int ni_top=std::max(0,std::min(n_top+250,p_bot-160));
++    const int pi_bot=std::min(height,std::max(p_bot-250,n_top+160));
++    FixedLayerPlan p{{left-180,well_bot,cell_right,height+430},
++        {left-125,std::min(0,unit-125),right+125,ni_top},
++        {left-125,pi_bot,right+125,std::max(height,height-unit+125)},false};
++    const auto pt=body_tap_plan(true,right+600,height);
++    const auto nt=body_tap_plan(false,right+600,height);
++    const Rect p_od{left,p_bot,right,height-unit}, n_od{left,unit,right,n_top};
++    p.feasible = nh>0 && ph>0 && enclosed(p.nwell,p_od,180) &&
++        enclosed(p.nimplant,n_od,125) && enclosed(p.pimplant,p_od,125) &&
++        enclosed(p.nwell,nt.contact.support,180) &&
++        !clearance_conflict(p.nwell,pt.contact.support,130) &&
++        !clearance_conflict(p.nimplant,pt.implant,130) &&
++        !clearance_conflict(p.pimplant,nt.implant,130);
++    return p;
++}
++}
+--- /dev/null
++++ b/test/sky130_contact_geometry_test.cpp
+@@ -0,0 +1,69 @@
++#include "Sky130GeometryPlan.h"
++#include "Sky130ActivePlan.h"
++#include "Sky130BodyTapPlan.h"
++#include "Sky130FixedLayerPlan.h"
++#include <cassert>
++using namespace sky130_contact;
++int main() {
++    assert(plan_fixed_layers(-145,945,2045,2700,100,650,1000).feasible);
++    assert(!plan_fixed_layers(-145,945,2045,2100,100,650,1000).feasible);
++    const auto ntap7=body_tap_plan(false,2000,2100);
++    assert(ntap7.contact.support.y0 == 1365 && stack_enclosed(ntap7.contact.contact,ntap7.contact.support));
++    const auto ptap=body_tap_plan(true,2000,2700);
++    const auto ntap=body_tap_plan(false,2000,2700);
++    assert(stack_enclosed(ptap.contact.contact,ptap.contact.support));
++    assert(stack_enclosed(ntap.contact.contact,ntap.contact.support));
++    assert(ptap.contact.contact.net == "VSS" && ntap.contact.contact.net == "VDD");
++    assert(ptap.contact.support.y1 == 845 && ntap.contact.support.y0 == 1855);
++    assert(ptap.implant_layer == 94 && ntap.implant_layer == 93);
++    for (const auto& shape : ptap.contact.contact.shapes) assert(on_grid(shape.rect));
++    for (const auto& shape : ntap.contact.contact.shapes) assert(on_grid(shape.rect));
++    auto od=active_polygons({300,500,0,400},false,2700,100,470,150,305);
++    assert(od.size()==2);
++    assert(polygon_intersects_rect(od[0], {-100,100,100,400}));
++    assert(!polygon_intersects_rect(od[0], {-100,500,100,600}));
++    assert(polygon_contains_rect(od[0], {-100,100,100,400}));
++    assert(!polygon_contains_rect(od[0], {-100,100,100,500})); // excludes height step
++    assert(!polygon_contains_rect(od[0], {-100,100,1600,300})); // excludes dummy gap
++    auto sd = plan_diffusion_contact("Y", SiteKind::Diffusion, 500, 100, {355,200,645,500}, 290);
++    assert(sd && sd->contact.center_y == 345 && sd->metal_stub);
++    assert(sd->metal_stub->y0 == -45 && sd->metal_stub->y1 == 490);
++    assert(!plan_diffusion_contact("Y", SiteKind::Diffusion, 500, 100, {355,200,645,485}, 290));
++    auto gate = plan_gate_contact("A",500,400,300,1000);
++    assert(gate && gate->contact.center_y == 680 && gate->metal_stub && gate->metal_stub->y0 == 255);
++    bool npc_found=false; for (const auto& shape : gate->contact.shapes) if (shape.layer==Layer::Npc) {
++        npc_found=true; assert(enclosed(shape.rect,{415,595,585,765},100));
++    } assert(npc_found);
++    assert(!plan_gate_contact("A",500,400,300,620));
++    assert(on_grid({0, 0, 170, 170}));
++    assert(!on_grid({0, 0, 171, 170}));
++    assert(enclosed({0, 0, 330, 330}, {80, 80, 250, 250}, 80));
++    assert(!enclosed({0, 0, 325, 330}, {80, 80, 250, 250}, 80));
++    Rect landing{0, 0, 330, 330};
++    assert(clearance_conflict(landing, {495, 0, 825, 330}, 170));
++    assert(!clearance_conflict(landing, {500, 0, 830, 330}, 170));
++    assert(clearance_conflict({0,0,100,100}, {200,200,300,300}, 150));
++    assert(!clearance_conflict({0,0,100,100}, {220,220,320,320}, 150));
++    assert(clearance_conflict({0,0,100,100}, {100,0,200,100}, 0));
++    Candidate valid{"VSS", SiteKind::Diffusion, 165, 165, {
++        {Layer::Licon, {80,80,250,250}}, {Layer::LocalInterconnect, {0,0,330,330}},
++        {Layer::Mcon, {80,80,250,250}}, {Layer::Metal1, {20,20,310,310}}}};
++    assert(stack_enclosed(valid, {20,20,310,310}));
++    assert(!stack_enclosed(valid, {25,20,310,310}));
++    assert(!clear_of_obstacles(valid, {{Layer::Poly, {300,80,450,250}}}));
++    assert(clear_of_obstacles(valid, {{Layer::Poly, {305,80,455,250}}}));
++    valid.shapes.pop_back(); assert(!stack_enclosed(valid, {20,20,310,310}));
++    Candidate a{"A", SiteKind::Gate, 0, 0, {{Layer::LocalInterconnect, landing}}};
++    Candidate b{"B", SiteKind::Diffusion, 0, 0, {{Layer::LocalInterconnect, {495,0,825,330}}}};
++    assert(candidate_conflict(a,b));
++    b.net = "A"; assert(candidate_conflict(a,b)); // same net, 165 nm gap
++    b.shapes[0].rect = {300,0,630,330}; assert(!candidate_conflict(a,b)); // merged
++    b.net.clear(); assert(candidate_conflict(a,b));
++    a.shapes = {{Layer::Licon, {0,0,170,170}}};
++    b.net = "A"; b.shapes = {{Layer::Licon, {300,0,470,170}}};
++    assert(candidate_conflict(a,b));
++    a.kind = SiteKind::Gate; a.shapes = {{Layer::Licon,{0,0,170,170}}};
++    b.kind = SiteKind::Diffusion; b.shapes = {{Layer::Diffusion,{400,0,500,170}}};
++    assert(candidate_conflict(a,b)); assert(candidate_conflict(b,a));
++    b.shapes[0].rect = {405,0,505,170}; assert(!candidate_conflict(a,b));
++}
+--- /dev/null
++++ b/test/sky130_contact_registry_test.cpp
+@@ -0,0 +1,56 @@
++#include "Sky130ContactRegistry.h"
++#include <cassert>
++using namespace sky130_contact;
++int main() {
++    z3::context c; z3::solver s(c); Registry registry(c);
++    auto candidate=[](const char* net, SiteKind kind, int x) { return Candidate{net,kind,x,165,{
++        {Layer::Licon,{x-85,80,x+85,250}}, {Layer::LocalInterconnect,{x-165,0,x+165,330}},
++        {Layer::Mcon,{x-85,80,x+85,250}}, {Layer::Metal1,{x-145,20,x+145,310}}}}; };
++    Candidate a=candidate("A",SiteKind::Diffusion,165);
++    Candidate b=candidate("B",SiteKind::Power,465);
++    Rect supportA={20,20,310,310}, supportB={320,20,610,310};
++    z3::expr source1=c.bool_const("source1"), source2=c.bool_const("source2");
++    assert(registry.offer(s,"A-site",a,supportA,{},source1)); assert(registry.offer(s,"A-site",a,supportA,{},source2));
++    assert(registry.offer(s,"fixed-rail",b,supportB,{},c.bool_val(true)));
++    assert(registry.size()==2); registry.add_conflicts(s);
++    s.push(); s.add(source1); assert(s.check()==z3::unsat); s.pop();
++    s.push(); s.add(source2); assert(s.check()==z3::unsat); s.pop();
++    s.add(!source1 && !source2); assert(s.check()==z3::sat);
++    z3::solver bad(c); Registry checked(c); z3::expr choose=c.bool_const("illegal");
++    assert(!checked.offer(bad,"bad",a,{0,0,1,1},{},choose));
++    bad.add(choose); assert(bad.check()==z3::unsat);
++    bool rejected=false;
++    try { registry.offer(s,"late",b,supportB,{},c.bool_val(true)); } catch (const std::logic_error&) { rejected=true; }
++    assert(rejected);
++    z3::solver wireSolver(c); Registry wires(c); z3::expr selected=c.bool_const("selected");
++    assert(wires.offer(wireSolver,"wire-site",a,supportA,{},selected));
++    z3::expr wire=c.bool_const("wire");
++    wires.offer_metal_wire("B",{420,20,560,310},wire);
++    wires.add_conflicts(wireSolver);
++    wireSolver.push(); wireSolver.add(selected && wire); assert(wireSolver.check()==z3::unsat); wireSolver.pop();
++    wireSolver.add(selected && !wire); assert(wireSolver.check()==z3::sat);
++    z3::solver sameNetSolver(c); Registry sameNet(c);
++    assert(sameNet.offer(sameNetSolver,"same",a,supportA,{},selected));
++    sameNet.offer_metal_wire("A",{420,20,560,310},wire); // 110 nm gap, still illegal
++    sameNet.add_conflicts(sameNetSolver);
++    sameNetSolver.add(selected && wire); assert(sameNetSolver.check()==z3::unsat);
++    // A fixed bridge makes the same-net pad/rail a single continuous union.
++    z3::solver bridgeSolver(c); Registry bridged(c);
++    assert(bridged.offer(bridgeSolver,"pad",a,supportA,{},c.bool_val(true)));
++    bridged.offer_metal_wire("A",{0,340,330,480},c.bool_val(true));
++    bridged.offer_metal_wire("A",{20,280,310,360},c.bool_val(true));
++    bridged.add_conflicts(bridgeSolver); assert(bridgeSolver.check()==z3::sat);
++    // A valid offered site may conflict but must not be emitted unless its
++    // actual activation is true in the solved model.
++    std::map<int,Candidate> offered{{1,a},{2,b}}; std::set<int> chosen{1};
++    retain_selected(offered,chosen);
++    assert(offered.count(1)==1 && offered.count(2)==0);
++    bool missing=false;
++    try { retain_selected(offered,std::set<int>{2}); } catch (const std::runtime_error&) { missing=true; }
++    assert(missing);
++    Registry mismatch(c);
++    assert(mismatch.offer(s,"site",a,supportA,{},source1));
++    rejected=false;
++    try { mismatch.offer(s,"site",b,supportB,{},source2); } catch (const std::invalid_argument&) { rejected=true; }
++    assert(rejected);
++}
+--- /dev/null
++++ b/config/sky130/config-contact-plan-experimental.json
+@@ -0,0 +1,32 @@
++{
++  "tech": "sky130",
++  "width_diff_gap": 0,
++  "net_diff_gap": 1,
++  "nmos_max_fin": 3,
++  "pmos_max_fin": 3,
++  "min_od_jog": 1,
++  "max_step": 10,
++  "min_transistor_num": 1,
++  "max_intra_net_num": 10,
++  "num_solutions": 1000,
++  "route_solutions": 5,
++  "relaxation": 0,
++  "route_accept": 12,
++  "folding_style": "dynamic",
++  "merge_group": false,
++  "logical_partition": false,
++  "remove_sym": true,
++  "remove_dom": true,
++  "branch_bound": true,
++  "refine_sol": false,
++  "avoid_gatecut": false,
++  "min_m2": true,
++  "min_m1": true,
++  "gds_fallback_rect_on_polygon_error": true,
++  "gen_gds": true,
++  "track_num": 9,
++  "m1_dir": "BOTH",
++  "m2_dir": "BOTH",
++  "experimental_sky130_contact_plan": true,
++  "routing_algorithm": "z3_flow"
++}

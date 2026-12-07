@@ -1,3 +1,4 @@
+import { RESULT_TABLES } from "../db/repositories.ts";
 import { MODULE_IDS, isModuleId } from "../../../shared/contracts/v1.ts";
 import path from "node:path";
 import { PassThrough } from "node:stream";
@@ -20,9 +21,9 @@ export function registerAdminRoutes(app: FastifyInstance, repositories: Reposito
     const userCount = Number((sqlite.prepare("SELECT COUNT(*) count FROM users WHERE deleted_at IS NULL").get() as { count: number }).count);
     const jobStatus = Object.fromEntries((sqlite.prepare("SELECT status,COUNT(*) count FROM jobs GROUP BY status").all() as Array<{ status: string; count: number }>).map((row) => [row.status, Number(row.count)]));
     const moduleQueues = Object.fromEntries((sqlite.prepare("SELECT module_id,SUM(status='queued') queued,SUM(status='running') running FROM jobs GROUP BY module_id").all() as Array<{ module_id: string; queued: number; running: number }>).map((row) => [row.module_id, { queued: Number(row.queued), running: Number(row.running) }]));
-    const resultCounts = Object.fromEntries(MODULE_IDS.map((moduleId) => [moduleId, Number((sqlite.prepare(`SELECT COUNT(*) count FROM ${moduleId}_results WHERE lifecycle!='deleted'`).get() as { count: number }).count)]));
+    const resultCounts = Object.fromEntries(MODULE_IDS.map((moduleId) => [moduleId, Number((sqlite.prepare(`SELECT COUNT(*) count FROM ${RESULT_TABLES[moduleId]} WHERE lifecycle!='deleted'`).get() as { count: number }).count)]));
     const tools = repositories.tools.list().map((tool) => ({ id: tool.id, toolId: tool.toolId, moduleId: tool.moduleId, enabled: tool.enabled, health: repositories.tools.latestHealth(tool.id) }));
-    return success({ userCount, jobStatus, moduleQueues, resultCounts, tools, storage: await storage.usage(), recentFailures: [...repositories.jobs.list({ status: "failed", limit: 10 }), ...repositories.jobs.list({ status: "interrupted", limit: 10 })].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)).slice(0, 10) });
+    return success({ userCount, jobStatus, moduleQueues, resultCounts, tools, storage: await storage.usage(), recentFailures: [...repositories.jobs.list({ status: "failed", limit: 10 }), ...repositories.jobs.list({ status: "interrupted", limit: 10 })].filter(job => job.moduleId !== "acg-paired-ibex").sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)).slice(0, 10) });
   });
   app.get("/api/admin/storage", { preHandler: [requireAdmin], schema: { tags: ["admin"] } }, async () => success(await storage.usage()));
   app.get("/api/admin/users", { preHandler: [requireAdmin], schema: { tags: ["admin"] } }, async (request, reply) => {
@@ -69,10 +70,10 @@ export function registerAdminRoutes(app: FastifyInstance, repositories: Reposito
 
   app.get("/api/admin/jobs", { preHandler: [requireAdmin], schema: { tags: ["admin"], querystring: { type: "object", properties: { moduleId: { enum: [...MODULE_IDS] } } } } }, async (request, reply) => {
     const query = request.query as { ownerId?: string; moduleId?: ModuleId; status?: JobStatus; limit?: string };
-    return sendList(reply, repositories.jobs.list({ ownerId: query.ownerId, moduleId: query.moduleId, status: query.status, limit: Number(query.limit || 100) }));
+    return sendList(reply, repositories.jobs.list({ ownerId: query.ownerId, moduleId: query.moduleId, status: query.status, limit: Number(query.limit || 100) }).filter(job => job.moduleId !== "acg-paired-ibex"));
   });
   app.patch("/api/admin/jobs/:id", { preHandler: guarded, schema: { tags: ["admin"] } }, async (request) => {
-    const id = String((request.params as { id?: string }).id || ""); const job = repositories.jobs.get(id); if (!job) throw new ApiError(404, "NOT_FOUND", "job not found");
+    const id = String((request.params as { id?: string }).id || ""); const job = repositories.jobs.get(id); if (!job || job.moduleId === "acg-paired-ibex") throw new ApiError(404, "NOT_FOUND", "job not found");
     const body = request.body as { status?: "cancelled" | "interrupted" };
     if (body.status === "cancelled" && (job.status === "queued" || job.status === "running")) { repositories.jobs.requestCancel(id); workers?.cancel(id); }
     else if (body.status === "interrupted" && job.status === "running") {
@@ -83,12 +84,12 @@ export function registerAdminRoutes(app: FastifyInstance, repositories: Reposito
     auditRequest(repositories, request, "job.admin_update", "job", id, { status: body.status }); return success(repositories.jobs.get(id));
   });
   app.post("/api/admin/jobs/:id/cleanup", { preHandler: guarded, schema: { tags: ["admin"] } }, async (request) => {
-    const id = String((request.params as { id?: string }).id || ""); const job = repositories.jobs.get(id); if (!job) throw new ApiError(404, "NOT_FOUND", "job not found");
+    const id = String((request.params as { id?: string }).id || ""); const job = repositories.jobs.get(id); if (!job || job.moduleId === "acg-paired-ibex") throw new ApiError(404, "NOT_FOUND", "job not found");
     if (!["succeeded", "failed", "cancelled", "interrupted"].includes(job.status)) throw new ApiError(409, "JOB_NOT_TERMINAL", "only terminal job work/output directories may be cleaned");
     await storage.cleanupJobWorkingData(id); auditRequest(repositories, request, "job.cleanup", "job", id, { preserved: ["input", "logs", "artifacts", "manifest.json"] }); return success({ cleaned: true, jobId: id });
   });
   app.get("/api/admin/jobs/:id/diagnostics.zip", { preHandler: [requireAdmin], schema: { tags: ["admin"] } }, async (request, reply) => {
-    const id = String((request.params as { id?: string }).id || ""); const job = repositories.jobs.get(id); if (!job) throw new ApiError(404, "NOT_FOUND", "job not found");
+    const id = String((request.params as { id?: string }).id || ""); const job = repositories.jobs.get(id); if (!job || job.moduleId === "acg-paired-ibex") throw new ApiError(404, "NOT_FOUND", "job not found");
     const output = new PassThrough(); const archive = new ZipArchive({ zlib: { level: 6 } }); archive.once("error", (error: Error) => output.destroy(error)); archive.pipe(output);
     const details = { job, steps: repositories.jobs.steps(id), events: repositories.jobs.events(id, 0, 2_000), artifacts: repositories.artifacts.listJob(id) };
     archive.append(`${JSON.stringify(details, null, 2)}\n`, { name: "diagnostics.json" });
@@ -100,11 +101,12 @@ export function registerAdminRoutes(app: FastifyInstance, repositories: Reposito
 
   app.get("/api/admin/results", { preHandler: [requireAdmin], schema: { tags: ["admin"], querystring: { type: "object", properties: { moduleId: { enum: [...MODULE_IDS] } } } } }, async (request, reply) => {
     const query = request.query as { moduleId?: ModuleId; lifecycle?: ResultLifecycle; ownerId?: string; limit?: string }; const modules = query.moduleId ? [query.moduleId] : MODULE_IDS;
-    return sendList(reply, modules.flatMap((moduleId) => repositories.results.list(moduleId, request.edaUser!.id, true, query.lifecycle, Number(query.limit || 100), query.ownerId)));
+    return sendList(reply, modules.filter(moduleId => moduleId !== "acg-paired-ibex").flatMap((moduleId) => repositories.results.list(moduleId, request.edaUser!.id, true, query.lifecycle, Number(query.limit || 100), query.ownerId)));
   });
   app.patch("/api/admin/results/:module/:id", { preHandler: guarded, schema: { tags: ["admin"] } }, async (request) => {
     const params = request.params as { module?: ModuleId; id?: string }; const body = request.body as { lifecycle?: ResultLifecycle };
     if (!params.module || !isModuleId(params.module) || !body.lifecycle || !["private", "published", "unpublished", "deleted"].includes(body.lifecycle)) throw new ApiError(400, "RESULT_PATCH_INVALID", "module and lifecycle are required");
+    if (params.module === "acg-paired-ibex") throw new ApiError(404, "NOT_FOUND", "result not found");
     const resultId = String(params.id || ""); if (!repositories.results.get(params.module, resultId, request.edaUser!.id, true)) throw new ApiError(404, "NOT_FOUND", "result not found");
     repositories.results.patchLifecycle(params.module, resultId, body.lifecycle); auditRequest(repositories, request, "result.lifecycle", "result", resultId, { moduleId: params.module, lifecycle: body.lifecycle });
     return success(repositories.results.get(params.module, String(params.id || ""), request.edaUser!.id, true));

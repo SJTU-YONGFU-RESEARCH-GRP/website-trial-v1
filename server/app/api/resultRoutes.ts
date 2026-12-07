@@ -12,6 +12,7 @@ import { sendList, success } from "./http.ts";
 export function registerResultRoutes(app: FastifyInstance, repositories: Repositories, storage: StorageService): void {
   for (const moduleId of MODULE_IDS) {
     app.get(`/api/${moduleId}/results`, { preHandler: [allowPublicRunner(repositories)], schema: { tags: ["results"] } }, async (request, reply) => {
+      if (moduleId === 'acg-paired-ibex') throw new ApiError(404, 'NOT_FOUND', 'result not found');
       const query = request.query as { lifecycle?: ResultLifecycle; limit?: string; cursor?: string; search?: string; ownerId?: string; filters?: string };
       const viewer = request.edaUser;
       let filters: Record<string, Array<string | number | boolean | null>> | undefined;
@@ -28,6 +29,7 @@ export function registerResultRoutes(app: FastifyInstance, repositories: Reposit
   }
   app.get("/api/results/:module/:resultId", { preHandler: [allowPublicRunner(repositories)], schema: { tags: ["results"], params: { type: "object", required: ["module", "resultId"], properties: { module: { enum: [...MODULE_IDS] }, resultId: { type: "string", minLength: 1 } } } } }, async (request) => {
     const params = request.params as { module?: string; resultId?: string }; const moduleId = parseModuleId(params.module);
+    if (moduleId === 'acg-paired-ibex') throw new ApiError(404, 'NOT_FOUND', 'result not found');
     const result = repositories.results.get(moduleId, String(params.resultId || ""), request.edaUser?.id || null, request.edaUser?.role === "admin");
     if (!result) throw new ApiError(404, "NOT_FOUND", "result not found"); return success(result);
   });

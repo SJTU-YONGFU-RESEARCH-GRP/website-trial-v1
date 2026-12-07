@@ -1,0 +1,31 @@
+import {it,expect} from 'vitest';
+import fs from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+import {tmpdir} from 'node:os';
+import path from 'node:path';
+import {parseNativeAccessProfile,deriveNativeAccessConfig,validateNativeAccessSidecar} from '../../server/modules/acgCellgen/nativeAccess.ts';
+import {buildGenerationInputs} from '../../server/modules/acgCellgen/generationInputs.ts';
+import {buildAcgNativePlan} from '../../server/modules/acgCellgen/nativePlan.ts';
+const h='a'.repeat(64);
+it('binds admin source and image, derives actual argv config, and rejects changed source',async()=>{
+ const root=await fs.mkdtemp(path.join(tmpdir(),'access-'));try{
+ const write=async(n:string,s:string)=>{const b=Buffer.from(s),p=path.join(root,n);await fs.writeFile(p,b);return {path:p,sha256:createHash('sha256').update(b).digest('hex')};};
+ const source=await write('src','native-source'),config=await write('config',JSON.stringify({tech:'sky130',track_num:9,experimental_sky130_contact_plan:true,routing_algorithm:'z3_flow'})),rules=await write('rules','{}'),netlist=await write('netlist','.subckt inv A Y\n.ends\n');
+ const profile=await write('profile',JSON.stringify({schemaVersion:'acg.native-access-profile.v1',imageDigest:h,cellName:'sky130_inverter',heightTracks:9,implementation:'envelope-v6',allowed:[[1,0],[1,1],[2,1]],shapeMode:'envelope',sourceSha256:source.sha256}));
+ const id:any={profile:'sky130-legacy',cellName:'sky130_inverter',variables:{cell_height_tracks:9,pin_access_count:1,pin_offset_phase:0,tx_arrangement:'fold',vth0Scale:1},controls:{cell_height_tracks:'unavailable',pin_access_count:'supported',pin_offset_phase:'supported',tx_arrangement:'unavailable',vth0Scale:'unavailable'},imageDigest:h,nativeProfileSha256:h,sourceHashes:{generationConfig:config.sha256,generationRules:rules.sha256,netlist:netlist.sha256,nativeAccessProfile:profile.sha256,nativeAccessSource:source.sha256}};
+ const inputs=await buildGenerationInputs(id,{config,rules,netlist,nativeAccessProfile:profile,nativeAccessSource:source});const derived=inputs.find(x=>x.relativePath==='generation-access-config.json')!;expect(JSON.parse(Buffer.from(derived.content).toString()).experimental_sky130_access).toEqual({count:1,phase:0,rowXNm:0,rowYNm:0,orientation:'R0'});
+ const bindings:any={imageId:h,imageDigest:h,containerStorage:{graphRoot:'/graph',runRoot:'/run',xdgRuntimeDir:'/xdg'},nativeProfileSha256:h,referenceScale:1,substrate:'VSS',lefWriterPath:'/lef',modelVariantScriptPath:'/model',pvScriptPath:'/pv',pexScriptPath:'/pex',charBridgeScriptPath:'/bridge',drcDeckPath:'/drc',feolDeckPath:'/feol',lvsDeckPath:'/lvs',klayoutPath:'/klayout'};const tool:any={id:'one',toolId:'acg-cellgen-podman',enabled:true,executablePath:'/usr/bin/podman',timeoutSeconds:300};expect(buildAcgNativePlan('generate',id,'/tmp/work',[tool],bindings).steps[0].process!.argv).toContain('/work/input/generation-access-config.json');
+ const vector={...id,variables:{...id.variables,pin_access_count:2,pin_offset_phase:1}};const pair=await buildGenerationInputs(vector,{config,rules,netlist,nativeAccessProfile:profile,nativeAccessSource:source});expect(JSON.parse(Buffer.from(pair.find(x=>x.relativePath==='generation-access-config.json')!.content).toString()).experimental_sky130_access).toEqual({count:2,phase:1,rowXNm:0,rowYNm:0,orientation:'R0'});expect(()=>parseNativeAccessProfile(Buffer.from(awaitableProfile()),{...id,imageDigest:'b'.repeat(64)})).toThrow();function awaitableProfile(){return JSON.stringify({schemaVersion:'acg.native-access-profile.v1',imageDigest:h,cellName:'sky130_inverter',heightTracks:9,implementation:'envelope-v6',allowed:[[1,0],[1,1],[2,1]],shapeMode:'envelope',sourceSha256:source.sha256});}
+ await fs.writeFile(source.path,'tamper');await expect(buildGenerationInputs(id,{config,rules,netlist,nativeAccessProfile:profile,nativeAccessSource:source})).rejects.toThrow(/hash differs/);
+ }finally{await fs.rm(root,{recursive:true,force:true});}
+});
+it('checks actual recorded native sidecar and rejects grid, pin and vector mutations',async()=>{
+ const fixture=JSON.parse(await fs.readFile(new URL('../fixtures/acg-native-window-policy/recorded.json',import.meta.url),'utf8'));const s=fixture.nativeSelection,p:any={heightTracks:9,count:1,phase:0,shapeMode:'envelope'};const b=(x:any)=>Buffer.from(JSON.stringify(x));validateNativeAccessSidecar(b(s),s.top,p);
+ for(const edit of [(x:any)=>x.phase=1,(x:any)=>x.windows[0].centerNm[0]++,(x:any)=>x.windows[0].net='other',(x:any)=>x.top='other']){const x=structuredClone(s);edit(x);expect(()=>validateNativeAccessSidecar(b(x),s.top,p)).toThrow();}
+ expect(()=>deriveNativeAccessConfig(Buffer.from('{"tech":"sky130","track_num":9}'),p)).toThrow();
+});
+
+it('checks count two and phase one per pin, rejects omissions and unsupported combinations',async()=>{
+ const source='b'.repeat(64);const id:any={cellName:'sky130_inverter',imageDigest:h,variables:{cell_height_tracks:9,pin_access_count:2,pin_offset_phase:1},sourceHashes:{nativeAccessSource:source}};const p=parseNativeAccessProfile(Buffer.from(JSON.stringify({schemaVersion:'acg.native-access-profile.v1',imageDigest:h,cellName:'sky130_inverter',heightTracks:9,implementation:'envelope-v6',allowed:[[1,0],[2,1]],shapeMode:'envelope',sourceSha256:source})),id);
+ const fixture=JSON.parse(await fs.readFile(new URL('../fixtures/acg-native-window-policy/recorded.json',import.meta.url),'utf8'));const s=fixture.nativeSelection;s.count=2;s.phase=1;s.validatedSelectedCounts={A:2,Y:2};s.windows=[];for(const net of ['A','Y'])for(const x of (net==='A'?[230,690]:[1150,1610])){const y=510;s.windows.push({net,centerNm:[x,y],globalYIndex:1,m1LandingNm:[x-160,y-130,x+160,y+130],futureVia1Nm:[x-75,y-75,x+75,y+75],futureM2LandingNm:[x-130,y-160,x+130,y+160]});}validateNativeAccessSidecar(Buffer.from(JSON.stringify(s)),s.top,p);s.windows.pop();expect(()=>validateNativeAccessSidecar(Buffer.from(JSON.stringify(s)),s.top,p)).toThrow();expect(()=>parseNativeAccessProfile(Buffer.from(JSON.stringify({schemaVersion:'acg.native-access-profile.v1',imageDigest:h,cellName:'sky130_inverter',heightTracks:9,implementation:'envelope-v6',allowed:[[1,0]],shapeMode:'envelope',sourceSha256:source})),id)).toThrow();
+});

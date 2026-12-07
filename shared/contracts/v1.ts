@@ -8,7 +8,12 @@ export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 export type JsonObject = { [key: string]: JsonValue };
 
-export const MODULE_IDS = ["benchmark", "digital", "ppa", "acg", "dtco"] as const;
+export const LEGACY_MODULE_IDS = ["benchmark", "digital", "ppa", "acg", "dtco"] as const;
+export const SCAN_MODULE_IDS = ["spice-iv-scan", "cell-substitute", "libcharx-lite", "ibex-flow"] as const;
+export const ACG_CELLGEN_MODULE_IDS = ["acg-cellgen", "acg-lef-writer", "acg-pv", "acg-char-bridge", "acg-model-variant"] as const;
+export const ACG_PAIRED_IBEX_MODULE_IDS = ["acg-paired-ibex"] as const;
+export const SITE_PDN_MODULE_IDS = ["acg-site-pdn"] as const;
+export const MODULE_IDS = [...LEGACY_MODULE_IDS, ...SCAN_MODULE_IDS, ...ACG_CELLGEN_MODULE_IDS, ...ACG_PAIRED_IBEX_MODULE_IDS, ...SITE_PDN_MODULE_IDS] as const;
 export type ModuleId = typeof MODULE_IDS[number];
 export function isModuleId(value: unknown): value is ModuleId {
   return typeof value === "string" && (MODULE_IDS as readonly string[]).includes(value);
@@ -441,6 +446,7 @@ export interface CollectedArtifactV1 {
 export interface ModuleAdapterV1 {
   readonly moduleId: ModuleId;
   capabilities(context: ModuleContextV1): Promise<ToolCapabilityV1[]>;
+  validate?(context: DraftValidationContextV1): Promise<{ valid: boolean; errors: StructuredJobErrorV1[]; warnings: string[] }>;
   validateDraft(context: DraftValidationContextV1): Promise<{ valid: boolean; errors: StructuredJobErrorV1[]; warnings: string[] }>;
   buildPlan(context: DraftValidationContextV1): Promise<JobPlanV1>;
   executeStep(context: StepExecutionContextV1): Promise<{ exitCode: number; outputs: JsonObject }>;

@@ -1,4 +1,4 @@
-import { MODULE_IDS } from "../../../shared/contracts/v1.ts";
+import { LEGACY_MODULE_IDS } from "../../../shared/contracts/v1.ts";
 import { randomBytes } from "node:crypto";
 import type { FastifyReply, FastifyRequest } from "fastify";
 import type { UserRecordV1 } from "../../../shared/contracts/v1.ts";
@@ -33,7 +33,7 @@ function publicRunner(repositories: Repositories): UserRecordV1 {
     username: PUBLIC_RUNNER_USERNAME,
     password: randomBytes(32).toString("base64url"),
     role: "user",
-    allowedModules: [...MODULE_IDS],
+    allowedModules: [...LEGACY_MODULE_IDS],
     maxConcurrentJobs: 3,
     storageQuotaBytes: 100 * 1024 * 1024 * 1024,
   });

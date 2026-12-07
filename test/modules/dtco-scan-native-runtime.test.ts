@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import path from "node:path";
+import os from "node:os";
+import { createScanEarlyRuntimes, createScanPreparationRuntime } from "../../server/modules/dtco/scanNativeRuntime.ts";
+import { createScanAdapters } from "../../server/modules/dtco/scanAdapters.ts";
+const sha = (s: string) => createHash("sha256").update(s).digest("hex");
+const lock = {version:1, source:{ref:"lock",hash:"a".repeat(64)}, bounds:{widthUm:{min:.42,max:5},lengthUm:{min:.42,max:3}}, defaultAxes:{widthsUm:Array.from({length:11},(_,i)=>(i+1)*.42),lengthsUm:Array.from({length:5},(_,i)=>(i+1)*.42)}, normalizedClockPeriodNs:10,variables:[{name:"W_nmos",parameterSource:"geometry"},{name:"L_nmos",parameterSource:"geometry"}]};
+describe("trusted early-stage runtime", () => {
+  it("binds configuration to manifest, rejects modified inputs, and validates locked geometry", async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(),"scan-native-"));
+    try {
+      const put = async (name:string, content:string) => { const p=path.join(root,name); await mkdir(path.dirname(p),{recursive:true}); await writeFile(p,content); return p; };
+      const model = await put("model.sp",".model n nmos\n"), cells = await put("cells.sp",".subckt inv a b\n.ends\n");
+      const iv = await put("iv.py","iv"), sub = await put("sub.py","sub"), python = await put("python","python"), ng = await put("ngspice","ng");
+      const ast = path.join(root,"ast"); await put("ast/pyproject.toml","version = \"1\"\n"); await put("ast/src/spice_ast/lossless.py","ast");
+      const config = {iv:{pythonToolId:"python",ngspiceToolId:"ngspice",scriptPath:iv,scriptSha256:sha("iv"),modelSection:null,modelKind:"primitive" as const,frequencyHz:1e6},substitute:{pythonToolId:"python",scriptPath:sub,scriptSha256:sha("sub"),astRoot:ast,astFiles:{"pyproject.toml":sha("version = \"1\"\n"),"src/spice_ast/lossless.py":sha("ast")},cells:{INV:"inv",NAND2:"nand",XOR3:"xor"},nmos:[{name:"n",kind:"primitive" as const}],pmos:[{name:"p",kind:"primitive" as const}]}};
+      const configText=JSON.stringify(config), configPath=await put("runtime.json",configText);
+      const loaded = {digest:"b".repeat(64),manifest:{lock,design:{nmosModel:"n",teachingCells:["inv","nand","xor"]},conditions:{supplyVolts:1,temperatureC:25}},assets:[{role:"model",path:"model.sp",absolutePath:model,sha256:sha(".model n nmos\n")},{role:"teaching-cells",path:"cells.sp",absolutePath:cells,sha256:sha(".subckt inv a b\n.ends\n")},{role:"other",path:"runtime.json",absolutePath:configPath,sha256:sha(configText)}],tools:[{name:"python",path:python,absolutePath:python,sha256:sha("python")},{name:"ngspice",path:ng,absolutePath:ng,sha256:sha("ng")}]} as any;
+      const runtimes=await createScanEarlyRuntimes(loaded,config); expect(runtimes).not.toBeNull();
+      const adapter=createScanAdapters(runtimes!)[0];
+      const context={job:{parameters:{scan:{lock,lockDigest:loaded.digest,widthUm:.42,lengthUm:.42}},inputManifest:{files:[{relativePath:"locked/model.sp",sha256:sha(".model n nmos\n")}]},toolConfigurations:[{id:"py",toolId:"python",enabled:true,executablePath:python,interpreterPath:python,entryPoint:iv,timeoutSeconds:180},{id:"ng",toolId:"ngspice",enabled:true,executablePath:ng}]} } as any;
+      expect((await adapter.validateDraft(context)).valid).toBe(true);
+      expect((await adapter.buildPlan(context)).steps[0].process?.additionalToolConfigurationIds).toEqual(["ng"]);
+      loaded.manifest.assets = loaded.assets.map((a: any) => ({role:a.role,path:a.path,sha256:a.sha256}));
+      const metricsFile=await put("output/iv/metrics.json",JSON.stringify({schemaVersion:"dtco.native-iv.v1",metrics:{IdriveA:2,IoffA:0,CggF:4}}));
+      const parseContext={workspacePath:root} as any;
+      const unscored=await adapter.parseResult(parseContext);
+      expect((unscored.data.scanMetrics as any).l1Score).toBeUndefined();
+      const policy={schemaVersion:"dtco.scan.score-policy.v1",l1Formula:"idrive-a-per-cgg-f-v1",l1Unit:"A/F",l3Formula:"wns-ns-v1",l3Unit:"ns",direction:"higher-is-better"};
+      const policyText=JSON.stringify(policy),policyPath=await put("policy.json",policyText);
+      loaded.assets.push({role:"other",path:"policy.json",absolutePath:policyPath,sha256:sha(policyText)});
+      loaded.manifest.assets.push({role:"other",path:"policy.json",sha256:sha(policyText)});
+      const scored=await adapter.parseResult(parseContext);
+      expect((scored.data.scanMetrics as any).l1Score).toBe(.5);
+      expect((scored.data.scanMetrics as any).scorePolicy.sha256).toBe(sha(policyText));
+      await writeFile(metricsFile,JSON.stringify({schemaVersion:"dtco.native-iv.v1",metrics:{IdriveA:2,IoffA:0,CggF:0}}));
+      await expect(adapter.parseResult(parseContext)).rejects.toThrow("Cannot compute");
+      const systemStartup=await put("spinit","startup"), startupCopy=await put("startup-copy","startup");
+      const withStartup={...config,ngspiceStartup:{systemPath:systemStartup,assetPath:"sources/ngspice-spinit"}};
+      const startupConfigText=JSON.stringify(withStartup),startupConfigPath=await put("startup-config.json",startupConfigText);
+      loaded.assets.push({role:"other",path:"startup-config.json",absolutePath:startupConfigPath,sha256:sha(startupConfigText)},{role:"other",path:"sources/ngspice-spinit",absolutePath:startupCopy,sha256:sha("startup")});
+      expect(await createScanEarlyRuntimes(loaded,withStartup)).not.toBeNull();
+      await writeFile(systemStartup,"tampered");
+      expect(await createScanEarlyRuntimes(loaded,withStartup)).toBeNull();
+      context.job.parameters.scan.lockDigest="c".repeat(64);
+      expect((await adapter.validateDraft(context)).valid).toBe(false);
+      await writeFile(model,"changed");
+      expect(await createScanEarlyRuntimes(loaded,config)).toBeNull();
+    } finally { await rm(root,{recursive:true,force:true}); }
+  });
+  it("rejects a changed submission snapshot before assembling child inputs", async () => {
+    const loaded={digest:"b".repeat(64),manifest:{lock}} as any;
+    const runtime=createScanPreparationRuntime(loaded,{} as any);
+    const snapshot={lock,widthsUm:[.42],lengthsUm:[.42],seeds:[0,1,2],inputHashes:{executionManifest:"c".repeat(64)}};
+    await expect(runtime.prepare({batch:{snapshot_json:JSON.stringify(snapshot)},stage:{kind:"S1",pointIndex:0} as any,run:null,upstream:[]})).rejects.toThrow("manifest changed");
+  });
+  it("persists point cache identities and adds only the S4 seed suffix", async () => {
+    const loaded={digest:"b".repeat(64),manifest:{lock},assets:[{role:"model",path:"model.sp",sha256:"a".repeat(64),absolutePath:"/model"}],tools:[]} as any;
+    const repo={tools:{active:()=>[],latestHealth:()=>null},artifacts:{get:(id:string)=>({role:id})}} as any;
+    const runtime=createScanPreparationRuntime(loaded,repo);
+    const snapshot={lock,widthsUm:[.42],lengthsUm:[.42],seeds:[0,1,2],inputHashes:{executionManifest:loaded.digest}};
+    const batch={owner_id:"owner",snapshot_json:JSON.stringify(snapshot)};
+    const stage={kind:"S1",pointIndex:0} as any;
+    const one=await runtime.prepare({batch,stage,run:null,upstream:[]});
+    const two=await runtime.prepare({batch,stage,run:null,upstream:[]});
+    expect(one.parameters.scanIdentity).toEqual(two.parameters.scanIdentity);
+    const refs=["liberty","provenance"].map((role,i)=>({artifactId:role,sourceJobId:"job",resultId:"result",relativePath:role+".json",sha256:String(i+1).repeat(64),sizeBytes:1}));
+    const s4={kind:"S4",pointIndex:0} as any;
+    const a=await runtime.prepare({batch,stage:s4,run:{width_um:.42,length_um:.42,seed:0},upstream:refs});
+    const b=await runtime.prepare({batch,stage:s4,run:{width_um:.42,length_um:.42,seed:1},upstream:refs});
+    const ka=(a.parameters.scanIdentity as {cacheKey:string}).cacheKey, kb=(b.parameters.scanIdentity as {cacheKey:string}).cacheKey;
+    expect(ka.replace(/:seed:\d+$/, "")).toBe(kb.replace(/:seed:\d+$/, ""));
+    expect(ka.endsWith(":seed:0")).toBe(true); expect(kb.endsWith(":seed:1")).toBe(true);
+    const changed=await runtime.prepare({batch:{...batch,owner_id:"other"},stage:s4,run:{width_um:.42,length_um:.42,seed:0},upstream:refs});
+    expect(changed.parameters.scanIdentity).not.toEqual(a.parameters.scanIdentity);
+    const changedRefs=refs.map((ref,i)=>i===0?{...ref,sha256:"f".repeat(64)}:ref);
+    const changedParent=await runtime.prepare({batch,stage:s4,run:{width_um:.42,length_um:.42,seed:0},upstream:changedRefs});
+    expect(changedParent.parameters.scanIdentity).not.toEqual(a.parameters.scanIdentity);
+    const changedModel={...loaded,assets:[{...loaded.assets[0],sha256:"e".repeat(64)}]};
+    const modelRuntime=createScanPreparationRuntime(changedModel,repo);
+    const modelPoint=await modelRuntime.prepare({batch,stage:s4,run:{width_um:.42,length_um:.42,seed:0},upstream:refs});
+    expect(modelPoint.parameters.scanIdentity).not.toEqual(a.parameters.scanIdentity);
+  });
+});
+

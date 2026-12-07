@@ -17,6 +17,17 @@ export interface ToolCatalogEntryV1 {
  * trusted.
  */
 export const TOOL_CATALOG = [
+  { toolId: "scan-iv-ngspice", label: "Scan IV ngspice", moduleId: "spice-iv-scan", adapterId: "scan-iv-ngspice-v1", adapterVersion: "1.0.0", versionProbeArgv: ["-v"], allowedEnvironmentNames: [], executableLabel: "ngspice executable" },
+  { toolId: "scan-libchar-ngspice", label: "Scan characterization ngspice", moduleId: "libcharx-lite", adapterId: "scan-libchar-ngspice-v1", adapterVersion: "1.0.0", versionProbeArgv: ["-v"], allowedEnvironmentNames: [], executableLabel: "ngspice executable" },
+  { toolId: "scan-iv-helper", label: "Scan IV helper", moduleId: "spice-iv-scan", adapterId: "scan-iv-helper-v1", adapterVersion: "1.0.0", versionProbeArgv: ["--help"], allowedEnvironmentNames: [], executableLabel: "Python interpreter" },
+  { toolId: "scan-substitute-helper", label: "Scan substitution helper", moduleId: "cell-substitute", adapterId: "scan-substitute-helper-v1", adapterVersion: "1.0.0", versionProbeArgv: ["--help"], allowedEnvironmentNames: [], executableLabel: "Python interpreter" },
+  { toolId: "scan-libchar-python", label: "Scan characterization Python", moduleId: "libcharx-lite", adapterId: "scan-libchar-python-v1", adapterVersion: "1.0.0", versionProbeArgv: ["--version"], allowedEnvironmentNames: [], executableLabel: "Python interpreter" },
+  { toolId: "scan-ibex-python", label: "Scan Ibex Python", moduleId: "ibex-flow", adapterId: "scan-ibex-python-v1", adapterVersion: "1.0.0", versionProbeArgv: ["--version"], allowedEnvironmentNames: [], executableLabel: "Python interpreter" },
+  { toolId: "scan-make", label: "Scan Make", moduleId: "ibex-flow", adapterId: "scan-make-v1", adapterVersion: "1.0.0", versionProbeArgv: ["--version"], allowedEnvironmentNames: [], executableLabel: "GNU Make executable" },
+  { toolId: "scan-klayout", label: "Scan KLayout", moduleId: "ibex-flow", adapterId: "scan-klayout-v1", adapterVersion: "1.0.0", versionProbeArgv: ["-v"], allowedEnvironmentNames: [], executableLabel: "KLayout executable" },
+  { toolId: "scan-yosys", label: "Scan Yosys", moduleId: "ibex-flow", adapterId: "scan-yosys-v1", adapterVersion: "1.0.0", versionProbeArgv: ["-V"], allowedEnvironmentNames: [], executableLabel: "Yosys executable" },
+  { toolId: "scan-openroad", label: "Scan OpenROAD", moduleId: "ibex-flow", adapterId: "scan-openroad-v1", adapterVersion: "1.0.0", versionProbeArgv: ["-version"], allowedEnvironmentNames: [], executableLabel: "OpenROAD executable" },
+  { toolId: "scan-opensta", label: "Scan OpenSTA", moduleId: "ibex-flow", adapterId: "scan-opensta-v1", adapterVersion: "1.0.0", versionProbeArgv: ["-version"], allowedEnvironmentNames: [], executableLabel: "OpenSTA executable" },
   { toolId: "translator", label: "SPICE Translator", moduleId: "benchmark", adapterId: "benchmark-translator-v1", adapterVersion: "1.0.0", versionProbeArgv: ["--help"], allowedEnvironmentNames: ["PYTHONPATH"], executableLabel: "Python interpreter" },
   { toolId: "fitting", label: "SPICE Model Fitting", moduleId: "benchmark", adapterId: "benchmark-fitting-v1", adapterVersion: "1.0.0", versionProbeArgv: ["--help"], allowedEnvironmentNames: ["PATH", "PYTHONPATH"], executableLabel: "Python interpreter" },
   { toolId: "reduction", label: "SPICE Model Reduction", moduleId: "benchmark", adapterId: "benchmark-reduction-v1", adapterVersion: "1.0.0", versionProbeArgv: ["--version"], allowedEnvironmentNames: ["PYTHONPATH"], executableLabel: "Python interpreter" },

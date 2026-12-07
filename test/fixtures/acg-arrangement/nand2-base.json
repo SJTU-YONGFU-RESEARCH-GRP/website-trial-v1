@@ -1,0 +1,180 @@
+{
+  "cell_fingerprint": "1859a2701283db81",
+  "cell_name": "sky130_fd_sc_hd__nand2_2",
+  "cell_width_cpp": 10,
+  "grid": {
+    "cell_width": 8,
+    "row_count": 1,
+    "rows": [
+      {
+        "nmos": [
+          {
+            "gate": "dummy",
+            "left": "dummy",
+            "name": "dummy",
+            "nfin": 0,
+            "right": "dummy",
+            "vt": "SVT",
+            "width": 0.0
+          },
+          {
+            "gate": "A",
+            "left": "Y",
+            "name": "X0",
+            "nfin": 1,
+            "right": "net_1",
+            "vt": "SVT",
+            "width": 650.0
+          },
+          {
+            "gate": "A",
+            "left": "net_1",
+            "name": "X1",
+            "nfin": 1,
+            "right": "Y",
+            "vt": "SVT",
+            "width": 650.0
+          },
+          {
+            "gate": "dummy",
+            "left": "dummy",
+            "name": "dummy",
+            "nfin": 0,
+            "right": "dummy",
+            "vt": "SVT",
+            "width": 0.0
+          },
+          {
+            "gate": "dummy",
+            "left": "dummy",
+            "name": "dummy",
+            "nfin": 0,
+            "right": "dummy",
+            "vt": "SVT",
+            "width": 0.0
+          },
+          {
+            "gate": "B",
+            "left": "VSS",
+            "name": "X2",
+            "nfin": 1,
+            "right": "net_1",
+            "vt": "SVT",
+            "width": 650.0
+          },
+          {
+            "gate": "B",
+            "left": "net_1",
+            "name": "X4",
+            "nfin": 1,
+            "right": "VSS",
+            "vt": "SVT",
+            "width": 650.0
+          },
+          {
+            "gate": "dummy",
+            "left": "dummy",
+            "name": "dummy",
+            "nfin": 0,
+            "right": "dummy",
+            "vt": "SVT",
+            "width": 0.0
+          }
+        ],
+        "pmos": [
+          {
+            "gate": "A",
+            "left": "VDD",
+            "name": "X3",
+            "nfin": 1,
+            "right": "Y",
+            "vt": "HVT",
+            "width": 500.0
+          },
+          {
+            "gate": "A",
+            "left": "Y",
+            "name": "X3",
+            "nfin": 1,
+            "right": "VDD",
+            "vt": "HVT",
+            "width": 500.0
+          },
+          {
+            "gate": "A",
+            "left": "VDD",
+            "name": "X7",
+            "nfin": 1,
+            "right": "Y",
+            "vt": "HVT",
+            "width": 500.0
+          },
+          {
+            "gate": "A",
+            "left": "Y",
+            "name": "X7",
+            "nfin": 1,
+            "right": "VDD",
+            "vt": "HVT",
+            "width": 500.0
+          },
+          {
+            "gate": "B",
+            "left": "VDD",
+            "name": "X5",
+            "nfin": 1,
+            "right": "Y",
+            "vt": "HVT",
+            "width": 500.0
+          },
+          {
+            "gate": "B",
+            "left": "Y",
+            "name": "X5",
+            "nfin": 1,
+            "right": "VDD",
+            "vt": "HVT",
+            "width": 500.0
+          },
+          {
+            "gate": "B",
+            "left": "VDD",
+            "name": "X6",
+            "nfin": 1,
+            "right": "Y",
+            "vt": "HVT",
+            "width": 500.0
+          },
+          {
+            "gate": "B",
+            "left": "Y",
+            "name": "X6",
+            "nfin": 1,
+            "right": "VDD",
+            "vt": "HVT",
+            "width": 500.0
+          }
+        ],
+        "width": 8
+      }
+    ]
+  },
+  "num_rows": 1,
+  "origin": {
+    "placement_algorithm": "auto",
+    "placement_seed": -1
+  },
+  "parent_placement_hash": "",
+  "placement_hash": "6bf119d93a0320fd",
+  "schema_version": 1,
+  "source_identity_v2": "{\"cell\":\"sky130_fd_sc_hd__nand2_2\",\"devices\":[\"{\\\"body\\\":\\\"VDD\\\",\\\"body_token\\\":\\\"VDD\\\",\\\"drain\\\":\\\"VDD\\\",\\\"gate\\\":\\\"A\\\",\\\"length\\\":150.0,\\\"model_token\\\":\\\"sky130_fd_pr__pfet_01v8_hvt\\\",\\\"name\\\":\\\"X7\\\",\\\"nfin\\\":1,\\\"source\\\":\\\"Y\\\",\\\"type\\\":1,\\\"vt\\\":\\\"HVT\\\",\\\"width\\\":1000.0}\",\"{\\\"body\\\":\\\"VDD\\\",\\\"body_token\\\":\\\"VDD\\\",\\\"drain\\\":\\\"VDD\\\",\\\"gate\\\":\\\"B\\\",\\\"length\\\":150.0,\\\"model_token\\\":\\\"sky130_fd_pr__pfet_01v8_hvt\\\",\\\"name\\\":\\\"X6\\\",\\\"nfin\\\":1,\\\"source\\\":\\\"Y\\\",\\\"type\\\":1,\\\"vt\\\":\\\"HVT\\\",\\\"width\\\":1000.0}\",\"{\\\"body\\\":\\\"VDD\\\",\\\"body_token\\\":\\\"VDD\\\",\\\"drain\\\":\\\"Y\\\",\\\"gate\\\":\\\"A\\\",\\\"length\\\":150.0,\\\"model_token\\\":\\\"sky130_fd_pr__pfet_01v8_hvt\\\",\\\"name\\\":\\\"X3\\\",\\\"nfin\\\":1,\\\"source\\\":\\\"VDD\\\",\\\"type\\\":1,\\\"vt\\\":\\\"HVT\\\",\\\"width\\\":1000.0}\",\"{\\\"body\\\":\\\"VDD\\\",\\\"body_token\\\":\\\"VDD\\\",\\\"drain\\\":\\\"Y\\\",\\\"gate\\\":\\\"B\\\",\\\"length\\\":150.0,\\\"model_token\\\":\\\"sky130_fd_pr__pfet_01v8_hvt\\\",\\\"name\\\":\\\"X5\\\",\\\"nfin\\\":1,\\\"source\\\":\\\"VDD\\\",\\\"type\\\":1,\\\"vt\\\":\\\"HVT\\\",\\\"width\\\":1000.0}\",\"{\\\"body\\\":\\\"VSS\\\",\\\"body_token\\\":\\\"VSS\\\",\\\"drain\\\":\\\"VSS\\\",\\\"gate\\\":\\\"B\\\",\\\"length\\\":150.0,\\\"model_token\\\":\\\"sky130_fd_pr__nfet_01v8\\\",\\\"name\\\":\\\"X4\\\",\\\"nfin\\\":1,\\\"source\\\":\\\"net_1\\\",\\\"type\\\":0,\\\"vt\\\":\\\"SVT\\\",\\\"width\\\":650.0}\",\"{\\\"body\\\":\\\"VSS\\\",\\\"body_token\\\":\\\"VSS\\\",\\\"drain\\\":\\\"Y\\\",\\\"gate\\\":\\\"A\\\",\\\"length\\\":150.0,\\\"model_token\\\":\\\"sky130_fd_pr__nfet_01v8\\\",\\\"name\\\":\\\"X1\\\",\\\"nfin\\\":1,\\\"source\\\":\\\"net_1\\\",\\\"type\\\":0,\\\"vt\\\":\\\"SVT\\\",\\\"width\\\":650.0}\",\"{\\\"body\\\":\\\"VSS\\\",\\\"body_token\\\":\\\"VSS\\\",\\\"drain\\\":\\\"net_1\\\",\\\"gate\\\":\\\"A\\\",\\\"length\\\":150.0,\\\"model_token\\\":\\\"sky130_fd_pr__nfet_01v8\\\",\\\"name\\\":\\\"X0\\\",\\\"nfin\\\":1,\\\"source\\\":\\\"Y\\\",\\\"type\\\":0,\\\"vt\\\":\\\"SVT\\\",\\\"width\\\":650.0}\",\"{\\\"body\\\":\\\"VSS\\\",\\\"body_token\\\":\\\"VSS\\\",\\\"drain\\\":\\\"net_1\\\",\\\"gate\\\":\\\"B\\\",\\\"length\\\":150.0,\\\"model_token\\\":\\\"sky130_fd_pr__nfet_01v8\\\",\\\"name\\\":\\\"X2\\\",\\\"nfin\\\":1,\\\"source\\\":\\\"VSS\\\",\\\"type\\\":0,\\\"vt\\\":\\\"SVT\\\",\\\"width\\\":650.0}\"],\"schema\":\"placement-source-identity-v2\"}",
+  "tech": "sky130",
+  "track_num": 9,
+  "widen": {
+    "break_cost": 0,
+    "extra_cpp": 0,
+    "gap_positions": [],
+    "policy": "none",
+    "source_diagnostic": ""
+  }
+}

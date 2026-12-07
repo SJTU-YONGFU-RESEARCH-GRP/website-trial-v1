@@ -1,3 +1,6 @@
+import { researchRoles, researchToolSelfTest } from "../../modules/acgCellgen/researchToolChecks.ts";
+import { SCAN_MODULE_IDS } from "../../../shared/contracts/v1.ts";
+import { buildScanToolSelfTest } from "../../modules/dtco/scanToolSelfTests.ts";
 import { buildSelectionPhysicalSelfTest } from "../../modules/dtco/selectionPhysicalSelftest.ts";
 import { buildSelectionSelfTest } from "../../modules/dtco/selectionSelftest.ts";
 import { buildAcgSelfTest } from "../../modules/acg/selftest.ts";
@@ -27,7 +30,7 @@ export class ToolHealthService {
       const result = await this.runner.run(`probe:${tool.id}:${randomUUID()}`, { tool, argv: tool.versionProbeArgv, cwd: this.probeRoot, allowedCwdRoot: this.probeRoot, timeoutSeconds: Math.min(tool.timeoutSeconds, 30), onOutput: (stream, text) => { (stream === "stdout" ? stdout : stderr).push(text); } });
       if (result.exitCode !== 0) throw new Error(`version probe exited ${result.exitCode}: ${stderr.join("").trim().slice(0, 500)}`);
       const versionLines = (stdout.join("") || stderr.join("")).trim().split(/\r?\n/);
-      const versionLine = tool.toolId === "dtco-ngspice" ? versionLines.find(line => /ngspice-\d/i.test(line)) : versionLines[0];
+      const versionLine = ["dtco-ngspice", "scan-iv-ngspice", "scan-libchar-ngspice"].includes(tool.toolId) ? versionLines.find(line => /ngspice-\d/i.test(line)) : versionLines[0];
       version = versionLine?.slice(0, 500) || null;
     } catch (error) { status = tool.rootPath || tool.executablePath || tool.interpreterPath ? "unavailable" : "not_configured"; message = error instanceof Error ? error.message : String(error); missing.push(message); }
     const record: ToolHealthCheckV1 = { id: randomUUID(), toolConfigurationId: tool.id, status, version, checkedAt: new Date().toISOString(), durationMs: Date.now() - started, message, missingDependencies: missing, selfTestPassed: status === "healthy" ? previous?.selfTestPassed ?? null : false };
@@ -90,6 +93,7 @@ export class ToolHealthService {
           helperVersion+=" unifiedSha256:"+digest;
         }
       }
+      if ((SCAN_MODULE_IDS as readonly string[]).includes(tool.moduleId) && ["scan-libchar-python", "scan-ibex-python"].includes(tool.toolId)) message = "Python interpreter and imports passed; workflow and locked inputs are checked separately";
       if (tool.toolId === "acg-lvs1") message = "GF180 research LVS1 assets and KLayout are ready; this self-test does not validate a routed GDS";
       if (tool.toolId === "acg-pv") message = "Official GF180 PV dependencies are ready; this self-test does not run DRC or LVS";
       passed = true;
@@ -107,6 +111,13 @@ function safeName(value: string): string { return value.replace(/[^A-Za-z0-9_.-]
 interface SelfTestSpecification { argv: string[]; requiredFiles: string[]; verifyOutput?: (stdout: string, stderr: string) => void | Promise<void>; }
 
 async function selfTestSpec(tool: ToolConfigurationV1, directory: string, tools: ToolRepository, runner: SafeProcessRunner): Promise<SelfTestSpecification> {
+  if (Object.hasOwn(researchRoles, tool.toolId)) return researchToolSelfTest(tool);
+  if ((SCAN_MODULE_IDS as readonly string[]).includes(tool.moduleId)) {
+    const scanSpec = await buildScanToolSelfTest(tool, directory, tools);
+    if (scanSpec) return scanSpec;
+    const aliases: Record<string, string> = { "scan-iv-ngspice": "dtco-ngspice", "scan-libchar-ngspice": "dtco-ngspice", "scan-yosys": "yosys", "scan-openroad": "dtco-openroad", "scan-opensta": "opensta" };
+    if (aliases[tool.toolId]) return selfTestSpec({ ...tool, toolId: aliases[tool.toolId] }, directory, tools, runner);
+  }
   if (tool.toolId === "dtco-selection-physical") return buildSelectionPhysicalSelfTest(tool,directory,tools,runner);
   if (tool.toolId === "dtco-openroad") { await fsp.writeFile(path.join(directory,"selftest.tcl"),"puts DTCO_OPENROAD_OK\nexit\n"); return {argv:["-exit","-no_init",path.join(directory,"selftest.tcl")],requiredFiles:[],verifyOutput(stdout){if(!stdout.includes("DTCO_OPENROAD_OK"))throw new Error("Native OpenROAD self-test failed");}}; }
   if (tool.toolId === "dtco-selection") return buildSelectionSelfTest(tool, directory, tools);

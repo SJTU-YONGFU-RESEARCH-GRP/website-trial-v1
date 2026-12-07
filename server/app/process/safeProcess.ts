@@ -67,6 +67,11 @@ export class SafeProcessRunner {
       if (value !== undefined) environment[name] = value;
     }
     if (options.abortSignal?.aborted) throw new Error("process start aborted before spawn");
+    if (process.env.M02_CAMPAIGN_SLICE === "m02campaign.slice" && executable === "/usr/bin/podman"
+        && adapterArgv.includes("--cgroup-parent=m02campaign.slice") && process.getuid) {
+      // Podman's pinned storage runtime can differ from the actual user bus directory.
+      environment.DBUS_SESSION_BUS_ADDRESS = `unix:path=/run/user/${process.getuid()}/bus`;
+    }
     const stdout = options.stdoutPath ? fs.createWriteStream(options.stdoutPath, { flags: "a", mode: 0o640 }) : null;
     const stderr = options.stderrPath ? fs.createWriteStream(options.stderrPath, { flags: "a", mode: 0o640 }) : null;
     const child = spawn(executable, adapterArgv, { cwd, env: environment, shell: false, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });

@@ -103,5 +103,9 @@ export function useDtcoOptimization(options: DtcoOptimizationOptions | undefined
     } catch (reason) { if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { if (!controller.signal.aborted) { lock.current = false; setBusy(false); } }
   }
-  return { run, history, form, setForm, loading, busy, error, validation, active, perform };
+  const refreshHistory = async () => {
+    try { setHistory(await listDtcoOptimizations()); }
+    catch (reason) { setError(`Results refresh failed: ${reason instanceof Error ? reason.message : String(reason)}`); throw reason; }
+  };
+  return { refreshHistory, run, history, form, setForm, loading, busy, error, validation, active, perform };
 }

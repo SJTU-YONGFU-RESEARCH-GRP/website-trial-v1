@@ -10,19 +10,25 @@ import type { SelectionRun } from "../../../shared/contracts/dtcoSelection";
 import type { DtcoSavedMeasurement } from "./resultHelpers";
 
 export function DtcoLayoutThumbnail({ title, data, artifacts, resultId, unavailable = "No GDS layout was published for this measurement." }: { title: string; data: JsonObject | null; artifacts: ArtifactRecordV1[]; resultId: string | null; unavailable?: string }): JSX.Element {
+  const { selected, preview } = dtcoLayoutArtifacts(data, artifacts, resultId);
+  return <RetainedGdsThumbnail title={title} artifactId={selected?.id} previewUrl={preview ? artifactDownloadUrl(preview.id) : undefined} unavailable={unavailable} />;
+}
+
+/** Uses an authorized retained artifact or hash-verified research catalog URL. */
+export function RetainedGdsThumbnail({ title, artifactId, previewUrl, downloadUrl, unavailable = "No GDS artifact was retained for this result." }: { title: string; artifactId?: string; previewUrl?: string; downloadUrl?: string; unavailable?: string }): JSX.Element {
   const dialog = useRef<HTMLDialogElement>(null);
   const [expanded, setExpanded] = useState(false);
   useEffect(() => { if (expanded) dialog.current?.showModal(); }, [expanded]);
-  const { selected, preview } = dtcoLayoutArtifacts(data, artifacts, resultId);
+  const selected = Boolean(artifactId || downloadUrl && previewUrl);
   const [failed, setFailed] = useState<string | null>(null), [attempt, setAttempt] = useState(0);
-  const source = selected ? preview ? artifactDownloadUrl(preview.id) : `/api/dtco/artifacts/${encodeURIComponent(selected.id)}/preview` : null;
+  const source = selected ? previewUrl ?? `/api/dtco/artifacts/${encodeURIComponent(artifactId!)}/preview` : null;
   const imageSource = source && attempt ? `${source}?retry=${attempt}` : source;
   return <article className="dtco-gds-card" aria-label={`GDS layout ${title}`}>
     <h4>{title}</h4>
     {selected && source && failed !== source ? <button type="button" className="dtco-gds-image" onClick={() => setExpanded(true)} aria-label={`Open full-size GDS preview for ${title}`}><img loading="lazy" decoding="async" key={attempt} src={imageSource ?? undefined} alt={`GDS layout preview for ${title}`} onError={() => setFailed(source)} /></button> : <p className="dtco-gds-unavailable">{selected ? "GDS layout available; the preview could not be loaded. Download the original layout below." : unavailable}</p>}
     {expanded && imageSource ? <dialog ref={dialog} className="dtco-gds-dialog" aria-label={`Full-size GDS preview for ${title}`} onClose={() => setExpanded(false)}><button type="button" className="jobs-secondary-button" onClick={() => dialog.current?.close()}>Close preview</button><h4>{title}</h4><img src={imageSource} alt={`Full-size GDS layout for ${title}`} /></dialog> : null}
     {selected && source && failed === source ? <button type="button" className="jobs-secondary-button" onClick={() => { setFailed(null); setAttempt(value => value + 1); }}>Retry preview · {title}</button> : null}
-    {selected ? <><p><a href={artifactDownloadUrl(selected.id)} aria-label={`Download GDS · ${title}`}>Download GDS</a></p></> : null}
+    {selected ? <><p><a href={downloadUrl ?? artifactDownloadUrl(artifactId!)} aria-label={`Download GDS · ${title}`}>Download GDS</a></p></> : null}
     {selected && source && failed !== source ? <small>Click the layout to open its full-size preview.</small> : null}
   </article>;
 }

@@ -2,7 +2,7 @@ import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { MODULE_IDS, type InputManifestV1, type ResultRecordV1 } from "../../shared/contracts/v1.ts";
+import { MODULE_IDS, LEGACY_MODULE_IDS, type InputManifestV1, type ResultRecordV1 } from "../../shared/contracts/v1.ts";
 import { migrations } from "../../server/migrations/index.ts";
 import { EdaDatabase } from "../../server/app/db/database.ts";
 import { makeRepositories } from "../../server/app/db/repositories.ts";
@@ -44,13 +44,13 @@ describe("ACG shared platform integration", () => {
     database.migrate(); database.migrate();
     expect(JSON.stringify(repositories.jobs.get(oldJob.id))).toBe(before);
     expect(JSON.stringify(repositories.users.get(restricted.id))).toBe(restrictedBefore);
-    expect(repositories.users.get(publicUser.id)?.allowedModules).toEqual(MODULE_IDS);
+    expect(repositories.users.get(publicUser.id)?.allowedModules).toEqual(LEGACY_MODULE_IDS);
     expect(repositories.users.get(publicUser.id)?.enabled).toBe(false);
     expect(database.sqlite.prepare("SELECT COUNT(*) count FROM schema_migrations").get()?.count).toBe(migrations.length);
     for (const old of oldSchemas) expect(database.sqlite.prepare("SELECT sql FROM sqlite_master WHERE name=?").get(String(old.name))?.sql).toBe(old.sql);
     expect(() => database.sqlite.prepare("INSERT INTO acg_results VALUES (?,?,?,?,?,?,?)").run("invalid", publicUser.id, "bogus", "{}", at, at, null)).toThrow(/CHECK/);
     const fresh = repositories.users.create({ username: "fresh-user", password: "strong existing password" });
-    expect(fresh.allowedModules).toEqual(MODULE_IDS);
+    expect(fresh.allowedModules).toEqual(LEGACY_MODULE_IDS);
     expect(() => repositories.users.patch(fresh.id, { allowedModules: ["invalid" as never] })).toThrow("invalid allowed module");
     database.close();
   });
@@ -59,6 +59,10 @@ describe("ACG shared platform integration", () => {
     const root = await fsp.mkdtemp(path.join(os.tmpdir(), "acg-platform-api-")); roots.push(root);
     const app = await createEdaApp({ config: loadConfig({ NODE_ENV: "test", EDA_STORAGE_ROOT: root }), registry: createDefaultModuleRegistry(), startWorkers: false, serveFrontend: false, logger: false });
     try {
+      for (const moduleId of ["spice-iv-scan", "cell-substitute", "libcharx-lite", "ibex-flow"]) {
+        const response = await app.inject({ method: "GET", url: `/api/modules/${moduleId}/capabilities` });
+        expect(response.statusCode).toBe(200); expect(response.json().data.configured).toBe(false);
+      }
       const capabilities = await app.inject({ method: "GET", url: "/api/modules/acg/capabilities" });
       expect(capabilities.statusCode, capabilities.body).toBe(200); expect(capabilities.json().data.configured).toBe(true);
       expect((await app.inject({ method: "GET", url: "/api/health" })).json().data.queues).toEqual(MODULE_IDS);

@@ -1,7 +1,7 @@
 import { DtcoRepository } from "../../modules/dtco/repository.ts";
 import { DtcoOptimizationRepository } from "../../modules/dtco/optimizationRepository.ts";
 import { normalizeDtcoFrequencyResult } from "../../modules/dtco/frequencyRead.ts";
-import { MODULE_IDS, isModuleId } from "../../../shared/contracts/v1.ts";
+import { LEGACY_MODULE_IDS, isModuleId } from "../../../shared/contracts/v1.ts";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import type {
   ArtifactRecordV1, AuditLogV1, InputManifestV1, JobEventLevel, JobEventRecordV1,
@@ -40,7 +40,7 @@ export class UserRepository {
   create(input: { username: string; password: string; role?: UserRole; allowedModules?: ModuleId[]; maxConcurrentJobs?: number; storageQuotaBytes?: number }): UserRecordV1 {
     const username = input.username.trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{2,63}$/.test(username)) throw new Error("invalid username");
-    const allowedModules = input.allowedModules || [...MODULE_IDS];
+    const allowedModules = input.allowedModules || [...LEGACY_MODULE_IDS];
     if (!allowedModules.every(isModuleId)) throw new Error("invalid allowed module");
     if (input.role && !["admin", "user"].includes(input.role)) throw new Error("invalid user role");
     if (input.maxConcurrentJobs !== undefined && (!Number.isSafeInteger(input.maxConcurrentJobs) || input.maxConcurrentJobs <= 0)) throw new Error("invalid concurrent job limit");
@@ -230,6 +230,7 @@ export class JobRepository {
       const row = this.db.sqlite.prepare(`SELECT j.id FROM jobs j
         JOIN users u ON u.id=j.owner_id
         WHERE j.module_id=? AND j.status='queued' AND u.enabled=1 AND u.deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM acg_paired_staged_enrollments s WHERE s.controller_job_id=j.id)
           AND (SELECT COUNT(*) FROM jobs active WHERE active.owner_id=j.owner_id AND active.status='running') < u.max_concurrent_jobs
         ORDER BY j.queued_at,j.id LIMIT 1`).get(moduleId) as { id?: unknown } | undefined;
       if (!row) return null;
@@ -241,8 +242,8 @@ export class JobRepository {
   recoverRunning(): number {
     const at = now();
     const error = json({ type: "internal", code: "WORKER_RESTART", message: "worker stopped while the job was running", stepId: null, retryable: true, details: null });
-    const result = this.db.sqlite.prepare("UPDATE jobs SET status='interrupted',finished_at=?,updated_at=?,error_json=? WHERE status='running'").run(at, at, error);
-    this.db.sqlite.prepare("UPDATE job_steps SET status='interrupted',finished_at=?,error_json=? WHERE status='running'").run(at, error);
+    const result = this.db.sqlite.prepare("UPDATE jobs SET status='interrupted',finished_at=?,updated_at=?,error_json=? WHERE status='running' AND id NOT IN (SELECT controller_job_id FROM acg_paired_staged_enrollments)").run(at, at, error);
+    this.db.sqlite.prepare("UPDATE job_steps SET status='interrupted',finished_at=?,error_json=? WHERE status='running' AND job_id NOT IN (SELECT controller_job_id FROM acg_paired_staged_enrollments)").run(at, error);
     return Number(result.changes);
   }
 
@@ -271,13 +272,13 @@ export class JobRepository {
   }
 
   appendEvent(jobId: string, stepId: string | null, level: JobEventLevel, stream: JobEventStream, message: string, payload: JsonObject | null = null): JobEventRecordV1 {
-    return this.db.transaction(() => {
-      const row = this.db.sqlite.prepare("SELECT COALESCE(MAX(sequence),0)+1 sequence FROM job_events WHERE job_id=?").get(jobId) as { sequence: number };
-      const at = now();
-      const result = this.db.sqlite.prepare("INSERT INTO job_events(job_id,step_id,sequence,at,level,stream,message,payload_json) VALUES (?,?,?,?,?,?,?,?)")
-        .run(jobId, stepId, row.sequence, at, level, stream, message.slice(0, 32_768), payload ? json(payload) : null);
-      return { id: Number(result.lastInsertRowid), jobId, stepId, sequence: row.sequence, at, level, stream, message: message.slice(0, 32_768), payload };
-    });
+    const at = now();
+    const text = message.slice(0, 32_768);
+    const row = this.db.sqlite.prepare(`
+      INSERT INTO job_events(job_id,step_id,sequence,at,level,stream,message,payload_json)
+      SELECT ?,?,COALESCE(MAX(sequence),0)+1,?,?,?,?,? FROM job_events WHERE job_id=?
+      RETURNING id,sequence`).get(jobId, stepId, at, level, stream, text, payload ? json(payload) : null, jobId) as {id:number;sequence:number};
+    return { id: Number(row.id), jobId, stepId, sequence: row.sequence, at, level, stream, message: text, payload };
   }
 
   events(jobId: string, afterId = 0, limit = 500): JobEventRecordV1[] {
@@ -383,11 +384,18 @@ function artifactFromRow(row: Record<string, unknown>): ArtifactRecordV1 {
     sha256: String(row.sha256), visibility: row.visibility as "private" | "published", createdAt: String(row.created_at) };
 }
 
+export const RESULT_TABLES: Record<ModuleId, string> = {
+  benchmark: "benchmark_results", digital: "digital_results", ppa: "ppa_results", acg: "acg_results", dtco: "dtco_results",
+  "spice-iv-scan": "spice_iv_scan_results", "cell-substitute": "cell_substitute_results",
+  "libcharx-lite": "libcharx_lite_results", "ibex-flow": "ibex_flow_results",
+  "acg-cellgen": "acg_cellgen_results", "acg-lef-writer": "acg_lef_writer_results", "acg-pv": "acg_pv_results", "acg-char-bridge": "acg_char_bridge_results", "acg-model-variant": "acg_model_variant_results", "acg-paired-ibex": "acg_paired_ibex_results", "acg-site-pdn": "acg_site_pdn_results",
+};
+
 export class ResultRepository {
   constructor(private readonly db: EdaDatabase) {}
   private table(moduleId: ModuleId): string {
     if (!isModuleId(moduleId)) throw new Error("invalid result module");
-    return `${moduleId}_results`;
+    return RESULT_TABLES[moduleId];
   }
   insert(record: ResultRecordV1): void {
     this.db.sqlite.prepare(`INSERT INTO ${this.table(record.moduleId)}(id,owner_id,lifecycle,record_json,created_at,updated_at,published_at) VALUES (?,?,?,?,?,?,?)`)

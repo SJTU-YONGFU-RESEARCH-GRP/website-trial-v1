@@ -1,0 +1,153 @@
+--- a/src/Router.cpp
++++ b/src/Router.cpp
+@@ -4613,6 +4613,19 @@
+ 		}
+ 	}
+ 	else {
++		// Experimental SKY130 rail contact: OD -> licon -> LI -> mcon -> M1.
++		// The caller must keep the landing inside its actual diffusion span.
++		auto emit_sky130_rail_stack = [&](int cx, int cy) {
++			auto box = [&](int layer, int datatype, int half) {
++				out << "BOUNDARY;\nLAYER " << layer << ";\nDATATYPE " << datatype << ";\nXY 5;\n";
++				out << " X: " << gds_x4(cx-half) << "; Y: " << (cy-half)*4 << ";\n";
++				out << " X: " << gds_x4(cx+half) << "; Y: " << (cy-half)*4 << ";\n";
++				out << " X: " << gds_x4(cx+half) << "; Y: " << (cy+half)*4 << ";\n";
++				out << " X: " << gds_x4(cx-half) << "; Y: " << (cy+half)*4 << ";\n";
++				out << " X: " << gds_x4(cx-half) << "; Y: " << (cy-half)*4 << ";\nENDEL;\n";
++			};
++			box(66,44,85); box(67,20,165); box(67,44,85); box(68,20,145);
++		};
+ 		// CMOS mode without LISD: preconnect power to the diffusion. The OD keeps
+ 		// its regular channel rectangle; the rail is brought down to the VDD/VSS
+ 		// contact by the M1 pad (metal comes to the OD, not the OD to the metal).
+@@ -4642,7 +4655,13 @@
+ 				ty = active_ty;
+ 				by = active_ty - DESIGN_RULE::V0_WIDTH;
+ 
+-				if (!setting.placement_only) {
++				if (!setting.placement_only && tech_upper == "SKY130") {
++					const int cy = active_ty - 145;
++					if (active_ty - active_by < 290 || gate_pitch < 470 || min_active_height < 305) {
++						std::cerr << "GDS projection error: SKY130 power contact requires 290nm OD and experimental 470nm gate pitch / 305nm endpoint" << std::endl;
++						gds_projection_pass = false;
++					} else emit_sky130_rail_stack(gate_pitch * i, cy);
++				} else if (!setting.placement_only) {
+ 				out << "BOUNDARY;" << std::endl;
+ 				out << "LAYER " << static_cast<int>(LAYER::V0) << ";" << std::endl;
+ 				out << "DATATYPE " << static_cast<int>(LAYER::V0_DT) << ";" << std::endl;
+@@ -4681,7 +4700,13 @@
+ 				by = active_by;
+ 				ty = active_by + DESIGN_RULE::V0_WIDTH;
+ 					
+-				if (!setting.placement_only) {
++				if (!setting.placement_only && tech_upper == "SKY130") {
++					const int cy = active_by + 145;
++					if (active_ty - active_by < 290 || gate_pitch < 470 || min_active_height < 305) {
++						std::cerr << "GDS projection error: SKY130 power contact requires 290nm OD and experimental 470nm gate pitch / 305nm endpoint" << std::endl;
++						gds_projection_pass = false;
++					} else emit_sky130_rail_stack(gate_pitch * i, cy);
++				} else if (!setting.placement_only) {
+ 				out << "BOUNDARY;" << std::endl;
+ 				out << "LAYER " << static_cast<int>(LAYER::V0) << ";" << std::endl;
+ 				out << "DATATYPE " << static_cast<int>(LAYER::V0_DT) << ";" << std::endl;
+@@ -5023,7 +5048,7 @@
+ 		out << "LAYER " << static_cast<int>(LAYER::M1) << ";" << std::endl;
+ 		// GF180 LVS recognizes M1 net labels on purpose 34/10.  Datatype
+ 		// 251 is reserved for debug annotations and must not carry ports.
+-		out << "TEXTTYPE 10;" << std::endl;
++		out << "TEXTTYPE " << (tech_upper == "SKY130" ? 5 : 10) << ";" << std::endl;
+ 		out << "PRESENTATION 0,1,1;" << std::endl;
+ 		out << "PATHTYPE 0;" << std::endl;
+ 		out << "STRANS 0,0,0;" << std::endl;
+@@ -5036,7 +5061,7 @@
+ 	auto emit_metal_label = [&](int layer, const std::string& label, int x, int y) {
+ 		out << "TEXT;" << std::endl;
+ 		out << "LAYER " << layer << ";" << std::endl;
+-		out << "TEXTTYPE 251;" << std::endl;
++		out << "TEXTTYPE " << (tech_upper == "SKY130" ? 5 : 251) << ";" << std::endl;
+ 		out << "PRESENTATION 0,1,1;" << std::endl;
+ 		out << "PATHTYPE 0;" << std::endl;
+ 		out << "STRANS 0,0,0;" << std::endl;
+@@ -5172,6 +5197,33 @@
+ 					// Diffusion pins reuse the S/D V0 emitted by the complete-route
+ 					// projection below; only a gate pin needs this poly V0.
+ 					if (selected_is_gate) {
++                        // SKY130 gate access: a real poly -> licon -> LI -> mcon -> M1
++                        // stack. Only the selected, verified bare-poly terminal is
++                        // handled here; S/D and other V0 sites remain separate work.
++                        if (tech_upper == "SKY130") {
++                            const bool real_gate = gate_col >= 0 && gate_col < num_gate && x % 2 == 1 &&
++                                (place_sol.nmos[gate_col].gate == net_name || place_sol.pmos[gate_col].gate == net_name);
++                            const int n_top = real_gate ? active_unit + active_height_from_trans(place_sol.nmos[gate_col]) : 0;
++                            const int p_bot = real_gate ? cell_height - active_unit - active_height_from_trans(place_sol.pmos[gate_col]) : 0;
++                            if (!real_gate || cy - 165 < n_top || cy + 165 > p_bot) {
++                                std::cerr << "GDS projection error: SKY130 gate licon overlaps diffusion" << std::endl;
++                                gds_projection_pass = false;
++                            } else {
++                                auto stack_box = [&](int layer, int datatype, int half) {
++                                    out << "BOUNDARY;\nLAYER " << layer << ";\nDATATYPE " << datatype << ";\nXY 5;\n";
++                                    out << " X: " << gds_x4(cx-half) << "; Y: " << (cy-half)*4 << ";\n";
++                                    out << " X: " << gds_x4(cx+half) << "; Y: " << (cy-half)*4 << ";\n";
++                                    out << " X: " << gds_x4(cx+half) << "; Y: " << (cy+half)*4 << ";\n";
++                                    out << " X: " << gds_x4(cx-half) << "; Y: " << (cy+half)*4 << ";\n";
++                                    out << " X: " << gds_x4(cx-half) << "; Y: " << (cy-half)*4 << ";\nENDEL;\n";
++                                };
++                                stack_box(66, 20, 165); // poly encloses licon by 0.08um
++                                stack_box(66, 44, 85);  // 0.17um licon
++                                stack_box(67, 20, 165); // LI encloses licon by 0.08um
++                                stack_box(67, 44, 85);  // 0.17um mcon
++                                stack_box(68, 20, 145); // M1 encloses mcon by 0.06um
++                            }
++                        } else {
+ 					out << "BOUNDARY;" << std::endl;
+ 					out << "LAYER " << static_cast<int>(LAYER::V0) << ";" << std::endl;
+ 					out << "DATATYPE " << static_cast<int>(LAYER::V0_DT) << ";" << std::endl;
+@@ -5183,6 +5235,7 @@
+ 					out << " X: " << gds_x4((cx - v0_width / 2)) << ";		 Y: " << (cy + v0_width / 2) * 4 << ";" << std::endl;
+ 					out << "ENDEL;" << std::endl << std::endl;
+ 					if (is_gate_pin_v0(y, x)) draw_gate_patch_at_v0(cx, cy);
++                        }
+ 					}
+ 
+ 					// Pad base height: just cover the V0 (the V0 sits at the OD gap
+@@ -5326,6 +5379,40 @@
+ 				return true;
+ 			};
+ 			auto draw_sd_access = [&](int y, int x, int cx, int cy) -> bool {
++				if (tech_upper == "SKY130" && x >= 0 && x % 2 == 0 && x <= 2 * place_sol.cellWidth) {
++					const bool is_p = y > top_track && y < gate_track;
++					const bool is_n = y > gate_track && y < row_size - 1;
++					if (is_p || is_n) {
++						const auto& row = is_p ? place_sol.pmos : place_sol.nmos;
++						const int right = x / 2, left = right - 1;
++						auto matches = [&](int i, bool right_side) {
++							return i >= 0 && i < static_cast<int>(row.size()) && row[i].gate != "dummy" &&
++								(right_side ? row[i].right : row[i].left) == net_name;
++						};
++						const bool ml = matches(left, true), mr = matches(right, false);
++						if (ml || mr) {
++							const int h = std::max(ml ? active_height_from_trans(row[left]) : 0,
++									mr ? active_height_from_trans(row[right]) : 0);
++							const auto span = is_p ? pmos_active_span(h) : nmos_active_span(h);
++							if (span.second - span.first < 290 || gate_pitch < 470 || min_active_height < 305) {
++								std::cerr << "GDS projection error: SKY130 routed diffusion stack cannot fit" << std::endl;
++								gds_projection_pass = false; return true;
++							}
++							const int sdcy = std::max(span.first + 145, std::min(span.second - 145, cy));
++							if (!sd_stub_path_clear(x, cy, sdcy)) { gds_projection_pass = false; return true; }
++							auto box = [&](int layer, int datatype, int lx, int by, int rx, int ty) {
++								out << "BOUNDARY;\nLAYER " << layer << ";\nDATATYPE " << datatype << ";\nXY 5;\n";
++								out << " X: " << gds_x4(lx) << "; Y: " << by*4 << ";\n X: " << gds_x4(rx) << "; Y: " << by*4 << ";\n";
++								out << " X: " << gds_x4(rx) << "; Y: " << ty*4 << ";\n X: " << gds_x4(lx) << "; Y: " << ty*4 << ";\n X: " << gds_x4(lx) << "; Y: " << by*4 << ";\nENDEL;\n";
++							};
++							box(66,44,cx-85,sdcy-85,cx+85,sdcy+85);
++							box(67,20,cx-165,sdcy-165,cx+165,sdcy+165);
++							box(67,44,cx-85,sdcy-85,cx+85,sdcy+85);
++							box(68,20,cx-145,std::min(cy,sdcy)-145,cx+145,std::max(cy,sdcy)+145);
++							return true;
++						}
++					}
++				}
+ 				const int od_cy = clamp_sd_v0_center(y, x, cy);
+ 				if (od_cy == cy) return false;                 // already on OD -> legacy draws V0 on track (no patch)
+ 				// Vertical M1 stub from the routing track down/up to the OD contact

@@ -115,3 +115,23 @@
 .dtco-page .dtco-detail-table td, .dtco-page .dtco-detail-table th { min-width: 280px; max-width: 420px; white-space: normal; overflow-wrap: anywhere; vertical-align: top; }
 .dtco-page .dtco-detail-table th:first-child { min-width: 180px; max-width: 180px; }
 .dtco-page .dtco-detail-table pre { max-height: 18rem; }
+
+/* M02 web: non-dismissible ACG-SKY130 research-template compliance banner. */
+.dtco-page .dtco-compliance-banner { display: block; }
+.dtco-page .dtco-compliance-banner > strong,
+.dtco-page .dtco-compliance-banner > p { display: block; width: auto; }
+.dtco-compliance-banner {
+  border-left: 6px solid #b91c1c;
+  background: #fef2f2;
+  color: #7f1d1d;
+  padding: 12px 14px;
+  margin: 12px 0;
+  border-radius: 6px;
+}
+.dtco-compliance-banner > strong {
+  display: block;
+  margin-bottom: 6px;
+  font-size: 1.02em;
+}
+.dtco-compliance-banner p { margin: 4px 0; }
+

@@ -79,6 +79,10 @@ export function useDtcoSelection() {
     } catch (reason) { if (!request.signal.aborted && version === generation.current) setError(message(reason)); }
     finally { if (version === generation.current) { lock.current = false; setBusy(false); } }
   }
-  return { options, form, setForm, run, history, busy, loading, error, validation, active, select, perform };
+  const refreshHistory = async () => {
+    try { setHistory((await apiRequest<JobRecordV1[]>(`${root}/runs`)).data); }
+    catch (reason) { setError(`Results refresh failed: ${message(reason)}`); throw reason; }
+  };
+  return { refreshHistory, options, form, setForm, run, history, busy, loading, error, validation, active, select, perform };
 }
 export type DtcoSelectionState = ReturnType<typeof useDtcoSelection>;

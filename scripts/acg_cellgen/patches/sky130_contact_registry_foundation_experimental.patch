@@ -1,0 +1,369 @@
+--- a/test/CMakeLists.txt
++++ b/test/CMakeLists.txt
+@@ -200,3 +200,13 @@
+         ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
+ endif()
+ 
++add_executable(sky130_contact_geometry_test sky130_contact_geometry_test.cpp)
++target_include_directories(sky130_contact_geometry_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include)
++add_test(NAME sky130_contact_geometry_test COMMAND sky130_contact_geometry_test)
++
++add_executable(sky130_contact_registry_test sky130_contact_registry_test.cpp)
++target_include_directories(sky130_contact_registry_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../include)
++target_link_libraries(sky130_contact_registry_test PRIVATE ${Z3_LIBRARY})
++add_test(NAME sky130_contact_registry_test COMMAND sky130_contact_registry_test)
++target_compile_options(sky130_contact_geometry_test PRIVATE -UNDEBUG)
++target_compile_options(sky130_contact_registry_test PRIVATE -UNDEBUG)
+--- /dev/null
++++ b/include/Sky130ContactGeometry.h
+@@ -0,0 +1,114 @@
++#pragma once
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++// Experimental geometry primitives. These do not themselves establish a DRC
++// or LVS pass. Coordinates are integer nanometres on SKY130's 5 nm grid.
++namespace sky130_contact {
++struct Rect { int x0, y0, x1, y1; };
++enum class Layer { Licon, LocalInterconnect, Mcon, Metal1, Poly, Diffusion };
++struct Shape { Layer layer; Rect rect; };
++enum class SiteKind { Gate, Diffusion, Power, BodyTap };
++struct Candidate {
++    std::string net;
++    SiteKind kind;
++    int center_x, center_y;
++    std::vector<Shape> shapes;
++};
++inline bool valid_rect(const Rect& r) { return r.x0 < r.x1 && r.y0 < r.y1; }
++inline bool on_grid(const Rect& r) {
++    return r.x0 % 5 == 0 && r.y0 % 5 == 0 && r.x1 % 5 == 0 && r.y1 % 5 == 0;
++}
++inline bool enclosed(const Rect& outer, const Rect& inner, int margin) {
++    return margin >= 0 && valid_rect(outer) && valid_rect(inner) &&
++        static_cast<std::int64_t>(outer.x0) + margin <= inner.x0 &&
++        static_cast<std::int64_t>(outer.y0) + margin <= inner.y0 &&
++        static_cast<std::int64_t>(outer.x1) - margin >= inner.x1 &&
++        static_cast<std::int64_t>(outer.y1) - margin >= inner.y1;
++}
++// Euclidean edge clearance; touching is a collision even for zero clearance.
++inline bool clearance_conflict(const Rect& a, const Rect& b, int clearance) {
++    if (!valid_rect(a) || !valid_rect(b) || clearance < 0) return true;
++    const std::int64_t dx = a.x1 < b.x0 ? static_cast<std::int64_t>(b.x0) - a.x1 :
++                            b.x1 < a.x0 ? static_cast<std::int64_t>(a.x0) - b.x1 : 0;
++    const std::int64_t dy = a.y1 < b.y0 ? static_cast<std::int64_t>(b.y0) - a.y1 :
++                            b.y1 < a.y0 ? static_cast<std::int64_t>(a.y0) - b.y1 : 0;
++    if (dx == 0 && dy == 0) return true;
++    // Bounds avoid squaring integer differences outside this PDK-scale check.
++    if (dx >= clearance || dy >= clearance) return false;
++    return dx * dx + dy * dy < static_cast<std::int64_t>(clearance) * clearance;
++}
++// Conservative symmetric enclosure checks; caller must separately check
++// transistor identity, cross-layer obstacles, boundaries, and all DRC rules.
++inline bool stack_enclosed(const Candidate& c, const Rect& support) {
++    const Rect* lic = nullptr; const Rect* li = nullptr;
++    const Rect* mc = nullptr; const Rect* m1 = nullptr;
++    for (const auto& shape : c.shapes) {
++        if (!valid_rect(shape.rect) || !on_grid(shape.rect)) return false;
++        const Rect** target = nullptr;
++        switch (shape.layer) {
++        case Layer::Licon: target = &lic; break;
++        case Layer::LocalInterconnect: target = &li; break;
++        case Layer::Mcon: target = &mc; break;
++        case Layer::Metal1: target = &m1; break;
++        default: break;
++        }
++        if (target) { if (*target) return false; *target = &shape.rect; }
++    }
++    if (!lic || !li || !mc || !m1) return false;
++    if (lic->x1 - lic->x0 != 170 || lic->y1 - lic->y0 != 170 ||
++        mc->x1 - mc->x0 != 170 || mc->y1 - mc->y0 != 170) return false;
++    const int support_margin = c.kind == SiteKind::Gate ? 80 :
++                               c.kind == SiteKind::BodyTap ? 120 : 60;
++    return enclosed(support, *lic, support_margin) && enclosed(*li, *lic, 80) &&
++           enclosed(*li, *mc, 0) && enclosed(*m1, *mc, 60);
++}
++inline int same_layer_clearance(Layer layer) {
++    switch (layer) {
++    case Layer::Licon: return 170;
++    case Layer::LocalInterconnect: return 170;
++    case Layer::Mcon: return 190;
++    case Layer::Metal1: return 140;
++    case Layer::Poly: return 210;
++    case Layer::Diffusion: return 270;
++    }
++    return -1;
++}
++// Obstacles must exclude the candidate's own supporting polygon and include
++// all unrelated layers. Conservative poly-contact clearance uses the larger
++// p-diffusion requirement. Additional PDK checks remain necessary.
++inline bool clear_of_obstacles(const Candidate& c, const std::vector<Shape>& obstacles) {
++    for (const auto& own : c.shapes) for (const auto& other : obstacles) {
++        int required = -1;
++        if (own.layer == other.layer) required = same_layer_clearance(own.layer);
++        if (own.layer == Layer::Licon && other.layer == Layer::Poly && c.kind != SiteKind::Gate) required = 55;
++        if (own.layer == Layer::Licon && other.layer == Layer::Diffusion && c.kind == SiteKind::Gate) required = 235;
++        if (required >= 0 && clearance_conflict(own.rect, other.rect, required)) return false;
++    }
++    return true;
++}
++inline bool candidate_conflict(const Candidate& a, const Candidate& b) {
++    const bool same_net = !a.net.empty() && a.net == b.net;
++    for (const auto& x : a.shapes) for (const auto& y : b.shapes) {
++        if (x.layer == y.layer) {
++            // Same-net conductors may merge only when physically touching.
++            const bool conductor = x.layer == Layer::LocalInterconnect || x.layer == Layer::Metal1;
++            if (same_net && conductor && clearance_conflict(x.rect, y.rect, 0)) continue;
++            if (clearance_conflict(x.rect, y.rect, same_layer_clearance(x.layer))) return true;
++        }
++        // Apply cross-layer rules symmetrically to dynamically selected supports.
++        const auto cross = [](const Shape& contact, SiteKind kind, const Shape& obstacle) {
++            if (contact.layer != Layer::Licon) return false;
++            if (obstacle.layer == Layer::Poly && kind != SiteKind::Gate)
++                return clearance_conflict(contact.rect, obstacle.rect, 55);
++            if (obstacle.layer == Layer::Diffusion && kind == SiteKind::Gate)
++                return clearance_conflict(contact.rect, obstacle.rect, 235);
++            return false;
++        };
++        if (cross(x, a.kind, y) || cross(y, b.kind, x)) return true;
++    }
++    return false;
++}
++} // namespace sky130_contact
+--- /dev/null
++++ b/include/Sky130ContactRegistry.h
+@@ -0,0 +1,90 @@
++#pragma once
++#include "Sky130ContactGeometry.h"
++#include <stdexcept>
++#include <string>
++#include <vector>
++#include <z3++.h>
++
++namespace sky130_contact {
++// Owned by a single solver invocation: no z3 expression may outlive its context.
++class Registry {
++    struct Entry {
++        std::string id;
++        Candidate geometry;
++        z3::expr active;
++        Entry(std::string key, Candidate value, const z3::expr& a)
++            : id(std::move(key)), geometry(std::move(value)), active(a) {}
++    };
++    z3::context& context_;
++    std::vector<Entry> entries_;
++    bool sealed_ = false;
++    struct Wire { std::string net; Rect rect; z3::expr active;
++        Wire(std::string n, Rect r, const z3::expr& a) : net(std::move(n)), rect(r), active(a) {} };
++    std::vector<Wire> wires_;
++    static bool same_geometry(const Candidate& a, const Candidate& b) {
++        if (a.net != b.net || a.kind != b.kind || a.center_x != b.center_x ||
++            a.center_y != b.center_y || a.shapes.size() != b.shapes.size()) return false;
++        for (std::size_t i = 0; i < a.shapes.size(); ++i) {
++            const auto& x = a.shapes[i]; const auto& y = b.shapes[i];
++            if (x.layer != y.layer || x.rect.x0 != y.rect.x0 || x.rect.y0 != y.rect.y0 ||
++                x.rect.x1 != y.rect.x1 || x.rect.y1 != y.rect.y1) return false;
++        }
++        return true;
++    }
++    void add(const std::string& id, Candidate geometry, const z3::expr& active) {
++        if (id.empty() || !active.is_bool() || &active.ctx() != &context_)
++            throw std::invalid_argument("invalid contact candidate activation");
++        for (auto& e : entries_) if (e.id == id) {
++            if (!same_geometry(e.geometry, geometry)) throw std::invalid_argument("contact site geometry mismatch");
++            e.active = e.active || active;
++            return;
++        }
++        entries_.emplace_back(id, std::move(geometry), active);
++    }
++public:
++    explicit Registry(z3::context& c) : context_(c) {}
++    // A rejected candidate must also be disabled in the solver, rather than
++    // merely disappearing from the collision set while remaining selectable.
++    template<class Solver> bool offer(Solver& solver, const std::string& id,
++                                      Candidate geometry, const Rect& support,
++                                      const std::vector<Shape>& obstacles, const z3::expr& active) {
++        if (sealed_) throw std::logic_error("contact registry already sealed");
++        if (id.empty() || !active.is_bool() || &active.ctx() != &context_)
++            throw std::invalid_argument("invalid contact candidate activation");
++        if (geometry.net.empty() || geometry.center_x % 5 != 0 || geometry.center_y % 5 != 0 ||
++            !stack_enclosed(geometry, support) || !clear_of_obstacles(geometry, obstacles)) {
++            solver.add(!active);
++            return false;
++        }
++        add(id, std::move(geometry), active);
++        return true;
++    }
++    // Register each actual emitted M1 wire edge or static rail before sealing.
++    // Rectangles must use the same layout coordinates as candidate shapes.
++    void offer_metal_wire(std::string net, Rect rect, const z3::expr& active) {
++        if (sealed_) throw std::logic_error("contact registry already sealed");
++        if (net.empty() || !valid_rect(rect) || !on_grid(rect) ||
++            !active.is_bool() || &active.ctx() != &context_)
++            throw std::invalid_argument("invalid M1 wire");
++        wires_.emplace_back(std::move(net), rect, active);
++    }
++    template<class Solver> void add_conflicts(Solver& solver) {
++        if (sealed_) throw std::logic_error("contact registry already sealed");
++        sealed_ = true;
++        for (std::size_t i = 0; i < entries_.size(); ++i)
++            for (std::size_t j = i + 1; j < entries_.size(); ++j)
++                if (candidate_conflict(entries_[i].geometry, entries_[j].geometry))
++                    solver.add(!(entries_[i].active && entries_[j].active));
++        for (const auto& e : entries_) for (const auto& w : wires_) {
++            for (const auto& shape : e.geometry.shapes) {
++                if (shape.layer != Layer::Metal1) continue;
++                if (e.geometry.net == w.net && clearance_conflict(shape.rect, w.rect, 0)) continue;
++                if (clearance_conflict(shape.rect, w.rect, 140)) {
++                    solver.add(!(e.active && w.active)); break;
++                }
++            }
++        }
++    }
++    std::size_t size() const { return entries_.size(); }
++};
++} // namespace sky130_contact
+--- /dev/null
++++ b/include/Sky130GeometryPlan.h
+@@ -0,0 +1,49 @@
++#pragma once
++#include "Sky130ContactGeometry.h"
++#include <algorithm>
++#include <optional>
++
++namespace sky130_contact {
++// A plan is the exact geometry intended for one selected contact. The caller
++// constructs it before solving and must emit these shapes without reprojecting.
++struct PlannedContact {
++    Candidate contact;
++    Rect support;
++    std::optional<Rect> metal_stub;
++};
++
++inline std::optional<PlannedContact> plan_diffusion_contact(
++    const std::string& net, SiteKind kind, int cx, int track_y, const Rect& diffusion,
++    int stub_width) {
++    if ((kind != SiteKind::Diffusion && kind != SiteKind::Power && kind != SiteKind::BodyTap) ||
++        !valid_rect(diffusion) || stub_width != 290 ||
++        diffusion.y1 - diffusion.y0 < 290) return std::nullopt;
++    const int cy = std::clamp(track_y, diffusion.y0 + 145, diffusion.y1 - 145);
++    Candidate c{net, kind, cx, cy, {
++        {Layer::Licon, {cx-85,cy-85,cx+85,cy+85}},
++        {Layer::LocalInterconnect, {cx-165,cy-165,cx+165,cy+165}},
++        {Layer::Mcon, {cx-85,cy-85,cx+85,cy+85}},
++        {Layer::Metal1, {cx-145,std::min(cy,track_y)-145,cx+145,std::max(cy,track_y)+145}}}};
++    if (net.empty() || cx % 5 || cy % 5 || !stack_enclosed(c, diffusion)) return std::nullopt;
++    std::optional<Rect> stub;
++    if (cy != track_y) stub = c.shapes.back().rect;
++    if (stub && (!valid_rect(*stub) || !on_grid(*stub))) return std::nullopt;
++    return PlannedContact{std::move(c), diffusion, stub};
++}
++inline std::optional<PlannedContact> plan_gate_contact(
++    const std::string& net, int cx, int track_y, int lower_od_top, int upper_od_bottom) {
++    if (upper_od_bottom <= lower_od_top || (upper_od_bottom+lower_od_top) % 2) return std::nullopt;
++    const int cy = (lower_od_top+upper_od_bottom)/2;
++    Rect poly{cx-165,cy-165,cx+165,cy+165};
++    Candidate c{net,SiteKind::Gate,cx,cy,{{Layer::Poly,poly},
++        {Layer::Licon,{cx-85,cy-85,cx+85,cy+85}},
++        {Layer::LocalInterconnect,{cx-165,cy-165,cx+165,cy+165}},
++        {Layer::Mcon,{cx-85,cy-85,cx+85,cy+85}},
++        {Layer::Metal1,{cx-145,std::min(cy,track_y)-145,cx+145,std::max(cy,track_y)+145}}}};
++    if (net.empty() || cx%5 || cy%5 || poly.y0 < lower_od_top || poly.y1 > upper_od_bottom ||
++        !stack_enclosed(c,poly)) return std::nullopt;
++    std::optional<Rect> stub;
++    if (cy != track_y) stub = c.shapes.back().rect;
++    return PlannedContact{std::move(c),poly,stub};
++}
++} // namespace sky130_contact
+--- /dev/null
++++ b/test/sky130_contact_geometry_test.cpp
+@@ -0,0 +1,43 @@
++#include "Sky130GeometryPlan.h"
++#include <cassert>
++using namespace sky130_contact;
++int main() {
++    auto sd = plan_diffusion_contact("Y", SiteKind::Diffusion, 500, 100, {355,200,645,500}, 290);
++    assert(sd && sd->contact.center_y == 345 && sd->metal_stub);
++    assert(sd->metal_stub->y0 == -45 && sd->metal_stub->y1 == 490);
++    assert(!plan_diffusion_contact("Y", SiteKind::Diffusion, 500, 100, {355,200,645,485}, 290));
++    auto gate = plan_gate_contact("A",500,400,300,800);
++    assert(gate && gate->contact.center_y == 550 && gate->metal_stub && gate->metal_stub->y0 == 255);
++    assert(!plan_gate_contact("A",500,400,300,620));
++    assert(on_grid({0, 0, 170, 170}));
++    assert(!on_grid({0, 0, 171, 170}));
++    assert(enclosed({0, 0, 330, 330}, {80, 80, 250, 250}, 80));
++    assert(!enclosed({0, 0, 325, 330}, {80, 80, 250, 250}, 80));
++    Rect landing{0, 0, 330, 330};
++    assert(clearance_conflict(landing, {495, 0, 825, 330}, 170));
++    assert(!clearance_conflict(landing, {500, 0, 830, 330}, 170));
++    assert(clearance_conflict({0,0,100,100}, {200,200,300,300}, 150));
++    assert(!clearance_conflict({0,0,100,100}, {220,220,320,320}, 150));
++    assert(clearance_conflict({0,0,100,100}, {100,0,200,100}, 0));
++    Candidate valid{"VSS", SiteKind::Diffusion, 165, 165, {
++        {Layer::Licon, {80,80,250,250}}, {Layer::LocalInterconnect, {0,0,330,330}},
++        {Layer::Mcon, {80,80,250,250}}, {Layer::Metal1, {20,20,310,310}}}};
++    assert(stack_enclosed(valid, {20,20,310,310}));
++    assert(!stack_enclosed(valid, {25,20,310,310}));
++    assert(!clear_of_obstacles(valid, {{Layer::Poly, {300,80,450,250}}}));
++    assert(clear_of_obstacles(valid, {{Layer::Poly, {305,80,455,250}}}));
++    valid.shapes.pop_back(); assert(!stack_enclosed(valid, {20,20,310,310}));
++    Candidate a{"A", SiteKind::Gate, 0, 0, {{Layer::LocalInterconnect, landing}}};
++    Candidate b{"B", SiteKind::Diffusion, 0, 0, {{Layer::LocalInterconnect, {495,0,825,330}}}};
++    assert(candidate_conflict(a,b));
++    b.net = "A"; assert(candidate_conflict(a,b)); // same net, 165 nm gap
++    b.shapes[0].rect = {300,0,630,330}; assert(!candidate_conflict(a,b)); // merged
++    b.net.clear(); assert(candidate_conflict(a,b));
++    a.shapes = {{Layer::Licon, {0,0,170,170}}};
++    b.net = "A"; b.shapes = {{Layer::Licon, {300,0,470,170}}};
++    assert(candidate_conflict(a,b));
++    a.kind = SiteKind::Gate; a.shapes = {{Layer::Licon,{0,0,170,170}}};
++    b.kind = SiteKind::Diffusion; b.shapes = {{Layer::Diffusion,{400,0,500,170}}};
++    assert(candidate_conflict(a,b)); assert(candidate_conflict(b,a));
++    b.shapes[0].rect = {405,0,505,170}; assert(!candidate_conflict(a,b));
++}
+--- /dev/null
++++ b/test/sky130_contact_registry_test.cpp
+@@ -0,0 +1,42 @@
++#include "Sky130ContactRegistry.h"
++#include <cassert>
++using namespace sky130_contact;
++int main() {
++    z3::context c; z3::solver s(c); Registry registry(c);
++    auto candidate=[](const char* net, SiteKind kind, int x) { return Candidate{net,kind,x,165,{
++        {Layer::Licon,{x-85,80,x+85,250}}, {Layer::LocalInterconnect,{x-165,0,x+165,330}},
++        {Layer::Mcon,{x-85,80,x+85,250}}, {Layer::Metal1,{x-145,20,x+145,310}}}}; };
++    Candidate a=candidate("A",SiteKind::Diffusion,165);
++    Candidate b=candidate("B",SiteKind::Power,465);
++    Rect supportA={20,20,310,310}, supportB={320,20,610,310};
++    z3::expr source1=c.bool_const("source1"), source2=c.bool_const("source2");
++    assert(registry.offer(s,"A-site",a,supportA,{},source1)); assert(registry.offer(s,"A-site",a,supportA,{},source2));
++    assert(registry.offer(s,"fixed-rail",b,supportB,{},c.bool_val(true)));
++    assert(registry.size()==2); registry.add_conflicts(s);
++    s.push(); s.add(source1); assert(s.check()==z3::unsat); s.pop();
++    s.push(); s.add(source2); assert(s.check()==z3::unsat); s.pop();
++    s.add(!source1 && !source2); assert(s.check()==z3::sat);
++    z3::solver bad(c); Registry checked(c); z3::expr choose=c.bool_const("illegal");
++    assert(!checked.offer(bad,"bad",a,{0,0,1,1},{},choose));
++    bad.add(choose); assert(bad.check()==z3::unsat);
++    bool rejected=false;
++    try { registry.offer(s,"late",b,supportB,{},c.bool_val(true)); } catch (const std::logic_error&) { rejected=true; }
++    assert(rejected);
++    z3::solver wireSolver(c); Registry wires(c); z3::expr selected=c.bool_const("selected");
++    assert(wires.offer(wireSolver,"wire-site",a,supportA,{},selected));
++    z3::expr wire=c.bool_const("wire");
++    wires.offer_metal_wire("B",{420,20,560,310},wire);
++    wires.add_conflicts(wireSolver);
++    wireSolver.push(); wireSolver.add(selected && wire); assert(wireSolver.check()==z3::unsat); wireSolver.pop();
++    wireSolver.add(selected && !wire); assert(wireSolver.check()==z3::sat);
++    z3::solver sameNetSolver(c); Registry sameNet(c);
++    assert(sameNet.offer(sameNetSolver,"same",a,supportA,{},selected));
++    sameNet.offer_metal_wire("A",{420,20,560,310},wire); // 110 nm gap, still illegal
++    sameNet.add_conflicts(sameNetSolver);
++    sameNetSolver.add(selected && wire); assert(sameNetSolver.check()==z3::unsat);
++    Registry mismatch(c);
++    assert(mismatch.offer(s,"site",a,supportA,{},source1));
++    rejected=false;
++    try { mismatch.offer(s,"site",b,supportB,{},source2); } catch (const std::invalid_argument&) { rejected=true; }
++    assert(rejected);
++}

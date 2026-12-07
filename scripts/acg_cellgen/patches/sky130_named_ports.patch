@@ -1,0 +1,10 @@
+--- a/scripts/pv/backends/sky130.py
++++ b/scripts/pv/backends/sky130.py
+@@ -98,4 +98,6 @@
+         no = "ERROR : Netlists don't match" in text
+         if not report.is_file() or not raw.is_file() or not ((code == 0 and yes and not no) or (code != 0 and no and not yes)):
+             raise RuntimeError("SKY130 LVS missing conclusive results")
+-        return PvResult("lvs", yes, code, status="PASS" if yes else "FAIL", report=str(report), extracted=str(raw), log=str(log), extra={"scope": "OPEN_PDK_LVS", "gds_sha256": ghash, "reference_sha256": nhash, "deck_sha256": self.assets["lvs_deck"][1]})
++        ports = self.pv.check_named_ports(prepared.read_text(), raw.read_text(), topcell)
++        passed = yes and ports["pass"]
++        return PvResult("lvs", passed, code, status="PASS" if passed else "FAIL", report=str(report), extracted=str(raw), log=str(log), extra={"scope": "OPEN_PDK_LVS", "gds_sha256": ghash, "reference_sha256": nhash, "deck_sha256": self.assets["lvs_deck"][1], "named_ports": ports})

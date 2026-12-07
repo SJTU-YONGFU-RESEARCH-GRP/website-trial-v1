@@ -1,0 +1,37 @@
+FROM sha256:8888ea7a7c73b9194688680c2a2ba4e65c909e40c01fdf60b80e32c4d8ec1311
+USER 0:0
+COPY *.patch *.cpp /tmp/via/
+RUN cd /src/proj/autocellgen-MR && \
+    echo 'f8336844bed90842cf9e27195e00b07ddd12e62d8aff9fe134266409deb92fec  src/Router.cpp' | sha256sum -c - && \
+    echo '2745c3940774201f8ecfa7dd91c97263130da796c0e755007015317425d0b8d8  src/main.cpp' | sha256sum -c - && \
+    echo '92f4d52afac85dc14aedbc267680062a23c172fce5a3af32032213d9070dc1c1  include/Router.h' | sha256sum -c - && \
+    echo '95f63a5f9876ebe61573e41c30e48650bd1521a36c231d71ba53b65d8353c5e7  include/setting.h' | sha256sum -c - && \
+    echo '291776b85b22d6a63e2d0be39f370a7761cccc5220360495b37deec959464ce1  /tmp/via/altgate.patch' | sha256sum -c - && \
+    patch --batch --fuzz=0 -p1 < /tmp/via/altgate.patch && \
+    echo '9487bf9cbe01f5dba037c90a38b6ab5cb88c436e0a53eb10a85fb0c717d5934a  /tmp/via/altdiff.patch' | sha256sum -c - && \
+    sed -e 's|/Router.cpp|/src/Router.cpp|' -e 's|/main.cpp|/src/main.cpp|' -e 's|/setting.h|/include/setting.h|' /tmp/via/altdiff.patch | patch --batch --fuzz=0 -p1 && \
+    echo '58d9a9cbac53ec82b0a61aad110083b360644deae0630346690e4eb65687be9f  /tmp/via/status.patch' | sha256sum -c - && \
+    patch --batch --fuzz=0 -p1 < /tmp/via/status.patch && \
+    echo 'd2ab7c2b00db53b05381dc89edc3045df7c1345af6e2da198554a6790cfee109  /tmp/via/via.patch' | sha256sum -c - && \
+    patch --batch --fuzz=0 -p1 < /tmp/via/via.patch && \
+    echo '2485da8ebc14d13ac55c20b741133a191785d1847b67f4382cb9e57085c6034b  include/Router.h' | sha256sum -c - && \
+    echo '5d46902bda115e82ff5254be7217b0e5899a7d3b6c3bdf9bab277acf2a56dbe0  include/Sky130ActivePlan.h' | sha256sum -c - && \
+    echo '3e5d6028bfb5a2007a315b5e107618c7fb983ac2b5443666ae09ba19eb6c5be3  include/Sky130BodyTapPlan.h' | sha256sum -c - && \
+    echo 'b4fa9ef8c52ab03c4042cd07f255ef3c35518764902d95a671b3179b22c7e18b  include/Sky130ContactGeometry.h' | sha256sum -c - && \
+    echo '7afc6266a972ad9858d449feb49af5bb203b801af3ca49aea7c02f21945c1605  include/Sky130ContactRegistry.h' | sha256sum -c - && \
+    echo '4333b227f2a25dd5aeafa8f202df84a61bc4513ac20fd376fe6a5c83865265fa  include/Sky130FixedLayerPlan.h' | sha256sum -c - && \
+    echo '654b9d3acfdc054108e5c84ef6069c4c680e124ff4f067e0f96c8d07050c1b30  include/Sky130GeometryPlan.h' | sha256sum -c - && \
+    echo '6e5d0e2b8d7706eb8edde66bbbc56b1bed16b5b3e0b7e018759618a05c012482  src/main.cpp' | sha256sum -c - && \
+    echo '05d1821a56e75020f51ba14983605ed7f62a6c800f245b3740f909945b8d26c4  src/Router.cpp' | sha256sum -c - && \
+    cp /tmp/via/sky130_contact_geometry_test.cpp /tmp/via/sky130_contact_registry_test.cpp test/ && \
+    echo '9c50ebea709cb6f66877dbe7fccf48f81be7e3696046850704dddfbe7c3e4ad6  test/sky130_contact_geometry_test.cpp' | sha256sum -c - && \
+    echo 'e9d998bc388cfc5f2f82e02441f82a5f3004d5561a62649d288bece44e966f1b  test/sky130_contact_registry_test.cpp' | sha256sum -c - && \
+    cmake -S . -B /tmp/via-build -DCMAKE_BUILD_TYPE=Release && \
+    cmake --build /tmp/via-build --target autocell --parallel 4 && \
+    install -m 755 /tmp/via-build/bin/autocell /opt/acg/bin/autocell && \
+    sha256sum /opt/acg/bin/autocell && \
+    cmake --version | head -1 && \
+    /opt/acg/bin/z3 --version && \
+    /usr/bin/klayout -v && \
+    rm -rf /tmp/via-build /tmp/via
+USER 65534:65534

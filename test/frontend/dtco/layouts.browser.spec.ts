@@ -29,6 +29,7 @@ test("checked experiment and optimization results show their own GDS thumbnails 
       if (path.startsWith("/api/jobs/")) return json({ job: { resultId }, artifacts: noLayout ? [] : [artifact("gds-" + n, gds, resultId, "application/octet-stream"), ...noPreview ? [] : [artifact("preview-" + n, preview, resultId, "image/svg+xml")]] });
       return json({ id: resultId, data: { dtco: { artifacts: noLayout ? {} : { selectedGdsPath: gds, ...native || noPreview ? {} : { completedPreviewPath: preview } } }, ...native ? { acg: { previewDiagnostics: { results: [{ status: "available", gdsPath: gds, previewPath: preview, sourceSha256: "hash-gds-2" }] } } } : {} } });
     }
+    if (["/api/acg-cellgen/workflows", "/api/acg-cellgen/attempts", "/api/dtco/scans"].includes(path)) return json([]);
     return json(null);
   });
   await page.goto("/dtco");
@@ -37,6 +38,9 @@ test("checked experiment and optimization results show their own GDS thumbnails 
   await page.getByRole("button", { name: "Select results…", exact: true }).click();
   for (const id of ["result-1", "result-2", "result-library", "result-none"]) await page.getByRole("checkbox", { name: new RegExp(id + "\\)") }).check();
   await page.getByRole("button", { name: "4 results selected", exact: true }).click();
+  const details = page.locator("details.dtco-combined-details").first();
+  await expect(details).not.toHaveAttribute("open");
+  await details.locator("summary").first().click();
   const gallery = page.getByRole("region", { name: "Selected result GDS layouts", exact: true });
   await expect(gallery.getByRole("img")).toHaveCount(2);
   for (const n of [1,2]) await expect(gallery.getByRole("img").nth(n - 1)).toHaveAttribute("src", `/api/artifacts/preview-${n}/download`);
@@ -70,6 +74,9 @@ test("a missing completed GDS artifact never uses an unrelated preview", async (
   });
   await page.goto("/dtco?selection=selection-1");
   await page.getByRole("button", { name: "View selection results", exact: true }).click();
+  const details = page.locator("details.dtco-combined-details").first();
+  await expect(details).not.toHaveAttribute("open");
+  await details.locator("summary").first().click();
   const gallery = page.getByRole("region", { name: "Selected result GDS layouts", exact: true });
   await expect(gallery).toContainText("No matching circuit GDS artifact was published for this evaluation.");
   await expect(gallery.getByRole("img")).toHaveCount(0);

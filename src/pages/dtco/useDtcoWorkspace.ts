@@ -128,5 +128,9 @@ export function useDtcoWorkspace() {
     } catch (reason) { if (!controller.signal.aborted) setError(message(reason)); }
     finally { if (!controller.signal.aborted) { lock.current = false; setBusy(false); } }
   }
-  return { options, history, experiment, form, setForm, loading, busy, error, notice, validation, dirty, active, perform };
+  const refreshHistory = async () => {
+    try { setHistory(await listDtcoExperiments()); }
+    catch (reason) { setError(`Results refresh failed: ${reason instanceof Error ? reason.message : String(reason)}`); throw reason; }
+  };
+  return { refreshHistory, options, history, experiment, form, setForm, loading, busy, error, notice, validation, dirty, active, perform };
 }

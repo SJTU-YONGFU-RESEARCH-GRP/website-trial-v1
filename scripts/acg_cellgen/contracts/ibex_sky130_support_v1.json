@@ -1,0 +1,213 @@
+{
+  "schemaVersion": "acg.support-readiness.contract.v1",
+  "scope": "Frozen ORFS SKY130HD Ibex baseline evidence; research is unqualified. Official names are observations and must not be inserted into research rows by default.",
+  "sources": {
+    "platform_config": {
+      "path": "/home/duhaochen/OpenROAD-flow-scripts/flow/platforms/sky130hd/config.mk",
+      "sha256": "1a36b8fbd58ee4b6b961bc14f3ca44e7b44a4ea47faf6f116f827eb5177509d5"
+    },
+    "tap_script": {
+      "path": "/home/duhaochen/OpenROAD-flow-scripts/flow/platforms/sky130hd/tapcell.tcl",
+      "sha256": "7f25277b66bcbc7d7cb9f0984d4df759f3f8d7cf59badbb07ce742a265507fcf"
+    },
+    "synth_script": {
+      "path": "/home/duhaochen/OpenROAD-flow-scripts/flow/scripts/synth.tcl",
+      "sha256": "4725557a1a74a1ea6495140db1142a5cfe84f4b46ba7b6cfb20835935e611319"
+    },
+    "cts_script": {
+      "path": "/home/duhaochen/OpenROAD-flow-scripts/flow/scripts/cts.tcl",
+      "sha256": "9ab17fce0a8ff4b5f155767e97d568d06021d385d1676623567c857a0a761b3f"
+    },
+    "global_route_script": {
+      "path": "/home/duhaochen/OpenROAD-flow-scripts/flow/scripts/global_route.tcl",
+      "sha256": "db46daed96b8855d87396022412246b002d62fceab0e7c891822400d90dddb04"
+    },
+    "detail_route_script": {
+      "path": "/home/duhaochen/OpenROAD-flow-scripts/flow/scripts/detail_route.tcl",
+      "sha256": "e4041889c5949b6ea62f6e0605588c8bcdc55ea62bf9b71c51474bfd5d560952"
+    },
+    "fill_script": {
+      "path": "/home/duhaochen/OpenROAD-flow-scripts/flow/scripts/fillcell.tcl",
+      "sha256": "272afe7d1362a9e9edd30f3c839407218f4fcfe81c726dc47b9abf1da0989a30"
+    },
+    "pdn_script": {
+      "path": "/home/duhaochen/OpenROAD-flow-scripts/flow/platforms/sky130hd/pdn.tcl",
+      "sha256": "d2244586d860af05157a2555a49602a5dfff178f636a797a7c892e8d395b74a8"
+    },
+    "baseline_config": {
+      "path": "/home/duhaochen/dtco-m0-inputs/baseline-lowutil8/config.mk",
+      "sha256": "d48aa1c3efb1c494c5eca61bc9bfc9efbeb90c3f6e03b371e2f06983b4ca7a7a"
+    },
+    "baseline_histogram": {
+      "path": "/home/duhaochen/dtco-m2-inputs/library-readiness/evidence.json",
+      "sha256": "ffd98f482783b6ce07a0de67f667e579fa092e04de936e5fd790b037368740b6"
+    },
+    "shared_bundle_tool": {
+      "path": "/home/duhaochen/website-trial-v1/scripts/acg_cellgen/shared_library_bundle.py",
+      "sha256": "5bfe76e478447a1f7b87f7668ea2fa8218435fd67afc1e71d884796019a08df3"
+    },
+    "baseline_def": {
+      "path": "/home/duhaochen/dtco-m0-inputs/baseline-lowutil8/work/results/sky130hd/ibex_m0_baseline/baseline/6_final.def",
+      "sha256": "18382f71f12f67e248f774631ef1ec299112a18986c7294b21294129a759f29e"
+    },
+    "baseline_yosys": {
+      "path": "/home/duhaochen/dtco-m0-inputs/baseline-lowutil8/work/results/sky130hd/ibex_m0_baseline/baseline/1_2_yosys.v",
+      "sha256": "89a5ec21bf477fa097ad3f05e09f6d6e7b6a9c1f3123dbd312250b5e10c7ee6e"
+    }
+  },
+  "roles": [
+    {
+      "id": "tie_high_low",
+      "researchStatus": "missing",
+      "baselineReference": {
+        "master": "sky130_fd_sc_hd__conb_1",
+        "ports": [
+          "HI",
+          "LO"
+        ]
+      },
+      "reason": "No research-site tie cells qualified for synthesis and physical placement.",
+      "requiredEvidence": [
+        "constant functions and pin polarity",
+        "GDS LEF Liberty binding",
+        "open-deck PV and rail compatibility"
+      ]
+    },
+    {
+      "id": "tap_well",
+      "researchStatus": "missing",
+      "baselineReference": {
+        "master": "sky130_fd_sc_hd__tapvpwrvgnd_1",
+        "distance": 14
+      },
+      "reason": "No research-site well tap and continuity proof.",
+      "requiredEvidence": [
+        "tap function, spacing and well continuity",
+        "GDS LEF binding",
+        "PV and abutment"
+      ]
+    },
+    {
+      "id": "filler_coverage",
+      "researchStatus": "missing",
+      "baselineReference": {
+        "masters": [
+          "sky130_fd_sc_hd__fill_1",
+          "sky130_fd_sc_hd__fill_2",
+          "sky130_fd_sc_hd__fill_4",
+          "sky130_fd_sc_hd__fill_8"
+        ]
+      },
+      "reason": "No research filler widths or legal gap coverage and row continuity are established.",
+      "requiredEvidence": [
+        "selected site width and finite gap coverage",
+        "well and rail continuity",
+        "PV and abutment"
+      ]
+    },
+    {
+      "id": "synthesis_buffer",
+      "researchStatus": "missing",
+      "baselineReference": {
+        "master": "sky130_fd_sc_hd__buf_4",
+        "ports": [
+          "A",
+          "X"
+        ],
+        "abcDriver": "sky130_fd_sc_hd__buf_1"
+      },
+      "reason": "No qualified research synthesis buffer or ABC driver.",
+      "requiredEvidence": [
+        "function and characterization",
+        "Liberty LEF GDS identity",
+        "pin access and PV"
+      ]
+    },
+    {
+      "id": "cts_buffer_inverter",
+      "researchStatus": "missing",
+      "baselineReference": {
+        "policy": "CTS_BUF_LIST optional; otherwise CTS selects from loaded Liberty",
+        "observed": [
+          "sky130_fd_sc_hd__clkbuf_1",
+          "sky130_fd_sc_hd__clkbuf_16",
+          "sky130_fd_sc_hd__clkinv_1",
+          "sky130_fd_sc_hd__clkdlybuf4s50_1"
+        ]
+      },
+      "reason": "No qualified research clock buffer and inverter family with timing and placement evidence.",
+      "requiredEvidence": [
+        "clock propagation and transition timing",
+        "Liberty LEF GDS binding",
+        "PV and pin access"
+      ]
+    },
+    {
+      "id": "antenna_repair",
+      "researchStatus": "missing",
+      "baselineReference": {
+        "policy": "conditional repair_antennas; selected from loaded technology/library",
+        "observedMaster": "sky130_fd_sc_hd__diode_2",
+        "baselineCount": 90
+      },
+      "reason": "No research-site antenna protection cell or proved repair policy.",
+      "requiredEvidence": [
+        "antenna rule and cell selection",
+        "diode electrical behavior",
+        "PV and abutment"
+      ]
+    },
+    {
+      "id": "site_rail_interface",
+      "researchStatus": "missing",
+      "baselineReference": {
+        "officialSite": "unithd",
+        "researchSite": "provisional only"
+      },
+      "reason": "Site phase, legal orientations, power rails and adjacent well continuity are not qualified.",
+      "requiredEvidence": [
+        "common-site selection rule",
+        "row and PG abutment",
+        "pin accessibility and routing phase"
+      ]
+    },
+    {
+      "id": "complete_logic_sequential_library",
+      "researchStatus": "missing",
+      "baselineReference": {
+        "baselineLogicalMasters": 81,
+        "baselineInstances": 13867
+      },
+      "reason": "Research library has no full Ibex synthesis and sequential characterization closure.",
+      "requiredEvidence": [
+        "functional and sequential equivalence",
+        "characterized Liberty",
+        "LEF GDS and PV closure",
+        "real mapped-master inventory"
+      ]
+    },
+    {
+      "id": "endcap",
+      "researchStatus": "conditional_unresolved",
+      "baselineReference": {
+        "policy": "pinned tapcell.tcl selects tap master only; no explicit endcap master"
+      },
+      "reason": "An endcap requirement for a new research row policy has not been determined.",
+      "requiredEvidence": [
+        "row boundary and well rules",
+        "explicit common endcap policy"
+      ]
+    },
+    {
+      "id": "decap",
+      "researchStatus": "conditional_unresolved",
+      "baselineReference": {
+        "baselineFinalDefCount": 0
+      },
+      "reason": "No baseline decap observed; research PDN requirement has not been determined.",
+      "requiredEvidence": [
+        "PDN design and decap policy"
+      ]
+    }
+  ]
+}

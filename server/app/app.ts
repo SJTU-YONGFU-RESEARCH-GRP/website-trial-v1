@@ -1,3 +1,7 @@
+import { createExperimentalAcgBootstrap } from '../modules/acgCellgen/experimentalBootstrap.ts';
+import { createLibraryPreparationCoordinator } from '../modules/acgCellgen/libraryPreparationCoordinator.ts';
+import { researchLibraryRecipeRef } from '../modules/acgCellgen/researchLibraryRecipe.ts';
+import { createConfiguredStagedBootstrap } from '../modules/acgCellgen/stagedConfiguredBootstrap.ts';
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -7,7 +11,7 @@ import multipart from "@fastify/multipart";
 import swagger from "@fastify/swagger";
 import swaggerUi from "@fastify/swagger-ui";
 import staticFiles from "@fastify/static";
-import { API_SCHEMA_VERSION, MODULE_IDS, type ModuleId } from "../../shared/contracts/v1.ts";
+import { API_SCHEMA_VERSION, MODULE_IDS, SCAN_MODULE_IDS } from "../../shared/contracts/v1.ts";
 import { loadConfig, type ServerConfig } from "./config.ts";
 import { EdaDatabase } from "./db/database.ts";
 import { makeRepositories } from "./db/repositories.ts";
@@ -16,6 +20,9 @@ import { StorageService } from "./storage/storage.ts";
 import { installAuthResolution } from "./auth/guards.ts";
 import { SafeProcessRunner } from "./process/safeProcess.ts";
 import { ToolHealthService } from "./tools/health.ts";
+import type { PairedIbexRuntime } from "../modules/acgCellgen/pairedCoordinator.ts";
+import type { ScanRuntime } from "../modules/dtco/scanCoordinator.ts";
+import { createConfiguredScanBootstrap } from "../modules/dtco/scanConfiguredBootstrap.ts";
 import { WorkerSupervisor } from "../worker/index.ts";
 import { ApiError } from "./api/errors.ts";
 import { registerAuthRoutes } from "./api/authRoutes.ts";
@@ -24,13 +31,16 @@ import { registerJobRoutes } from "./api/jobRoutes.ts";
 import { registerResultRoutes } from "./api/resultRoutes.ts";
 import { registerAdminRoutes } from "./api/adminRoutes.ts";
 import { success } from "./api/http.ts";
+import { registerDtcoScanRoutes } from "../modules/dtco/scanRoutes.ts";
+import { createAcgCellgenAdapters } from "../modules/acgCellgen/adapters.ts";
+import { registerAcgCellgenRoutes } from "../modules/acgCellgen/routes.ts";
 import { registerDtcoRoutes } from "../modules/dtco/routes.ts";
 import { configureDtcoPipeline } from "../modules/dtco/pipeline.ts";
 import { registerDtcoSelectionRoutes } from "../modules/dtco/selectionRoutes.ts";
 import { registerDtcoOptimizationRoutes } from "../modules/dtco/optimizationRoutes.ts";
 import { registerBenchmarkExplorerRoutes } from "../modules/benchmark/explorerRoutes.ts";
 
-export interface EdaAppOptions { config?: ServerConfig; registry?: ModuleRegistry; database?: EdaDatabase; startWorkers?: boolean; serveFrontend?: boolean; logger?: boolean; }
+export interface EdaAppOptions { config?: ServerConfig; registry?: ModuleRegistry; database?: EdaDatabase; startWorkers?: boolean; serveFrontend?: boolean; logger?: boolean; scanRuntime?: ScanRuntime | null; pairedRuntime?: PairedIbexRuntime | null; }
 
 export async function createEdaApp(options: EdaAppOptions = {}): Promise<FastifyInstance> {
   const bootLog = (message: string): void => { if (process.env.EDA_DEBUG_BOOT === "1") process.stderr.write(`[eda-boot] ${message}\n`); };
@@ -41,18 +51,23 @@ export async function createEdaApp(options: EdaAppOptions = {}): Promise<Fastify
   const database = options.database || new EdaDatabase(config.databasePath); database.migrate();
   bootLog("database migrated");
   const repositories = makeRepositories(database); const storage = new StorageService(config.storageRoot); await storage.initialize();
-  if (options.startWorkers) {
-    const reconciled = await storage.reconcilePublications(Object.fromEntries(
-      MODULE_IDS.map((moduleId) => [moduleId, new Set(repositories.results.allIds(moduleId))]),
-    ) as Record<ModuleId, Set<string>>);
-    bootLog(`publication storage reconciled (${reconciled.stagingRemoved} staging, ${reconciled.orphanResultsRemoved} orphan)`);
-  }
   bootLog("storage initialized");
   const registry = options.registry || new ModuleRegistry(); const runner = new SafeProcessRunner(config.cancelGraceMs);
+  const bootstrap = options.scanRuntime === undefined && SCAN_MODULE_IDS.every(id => !registry.get(id)) ? await createConfiguredScanBootstrap(repositories) : null;
+  if (bootstrap) for (const adapter of bootstrap.adapters) registry.register(adapter);
+  const libraryRuntime = options.startWorkers && researchLibraryRecipeRef()
+    ? await createExperimentalAcgBootstrap(repositories, storage) : null;
+  for (const adapter of libraryRuntime?.adapters ?? createAcgCellgenAdapters(repositories)) if (!registry.get(adapter.moduleId)) registry.register(adapter);
+  const scanRuntime = options.scanRuntime === undefined ? bootstrap?.runtime ?? null : options.scanRuntime;
   configureDtcoPipeline(repositories, registry);
   const probeRoot = storage.resolve("work-probes"); await fs.promises.mkdir(probeRoot, { recursive: true, mode: 0o750 });
   const health = new ToolHealthService(repositories.tools, runner, probeRoot);
-  const workers = options.startWorkers ? new WorkerSupervisor(repositories, registry, storage, config.queueConcurrency, config.cancelGraceMs, config.maxLogBytes) : null;
+  const stagedBootstrap = options.startWorkers ? await createConfiguredStagedBootstrap(repositories, storage) : null;
+  const workers = options.startWorkers ? new WorkerSupervisor(repositories, registry, storage, config.queueConcurrency, config.cancelGraceMs, config.maxLogBytes, scanRuntime, libraryRuntime?.runtime ?? null, options.pairedRuntime ?? null, stagedBootstrap) : null;
+
+  if (workers && libraryRuntime) {
+    await workers.configureLibraryPreparation(ownsFence => createLibraryPreparationCoordinator(repositories, storage, ownsFence));
+  }
 
   app.decorate("eda", { config, database, repositories, storage, registry, workers });
   app.decorateRequest("edaUser", null); app.decorateRequest("edaSessionId", null); app.decorateRequest("edaCsrfHash", null);
@@ -89,6 +104,8 @@ export async function createEdaApp(options: EdaAppOptions = {}): Promise<Fastify
 
   registerBenchmarkExplorerRoutes(app, repositories, storage);
   registerDtcoRoutes(app, repositories, storage);
+  registerDtcoScanRoutes(app, repositories, registry, workers ?? undefined);
+  registerAcgCellgenRoutes(app, repositories, storage);
   registerDtcoOptimizationRoutes(app, repositories, storage);
   registerDtcoSelectionRoutes(app, repositories, storage);
 
@@ -102,7 +119,7 @@ export async function createEdaApp(options: EdaAppOptions = {}): Promise<Fastify
     bootLog("frontend registered");
     app.setNotFoundHandler(async (request, reply) => { if (request.method === "GET" && !request.url.startsWith("/api/")) return reply.type("text/html").sendFile("index.html"); return reply.status(404).send({ schemaVersion: API_SCHEMA_VERSION, error: { code: "NOT_FOUND", message: "route not found", details: null, requestId: request.id } }); });
   }
-  app.addHook("onClose", async () => { await workers?.stop(); database.close(); }); workers?.start();
+  app.addHook("onClose", async () => { await workers?.stop(); database.close(); }); if(workers) await workers.start();
   bootLog("app ready for listen");
   return app;
 }

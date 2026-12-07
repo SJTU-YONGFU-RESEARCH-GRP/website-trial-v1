@@ -1,0 +1,12 @@
+--- sky130.py.named-ports
++++ sky130.py.pin-bindings
+@@ -99,5 +99,7 @@
+         if not report.is_file() or not raw.is_file() or not ((code == 0 and yes and not no) or (code != 0 and no and not yes)):
+             raise RuntimeError("SKY130 LVS missing conclusive results")
+         ports = self.pv.check_named_ports(prepared.read_text(), raw.read_text(), topcell)
+-        passed = yes and ports["pass"]
+-        return PvResult("lvs", passed, code, status="PASS" if passed else "FAIL", report=str(report), extracted=str(raw), log=str(log), extra={"scope": "OPEN_PDK_LVS", "gds_sha256": ghash, "reference_sha256": nhash, "deck_sha256": self.assets["lvs_deck"][1], "named_ports": ports})
++        binding = (self.pv.check_pin_bindings(self.assets["klayout"][0], report, topcell, ports["expected"], timeout_seconds or 180)
++                   if yes and ports["pass"] else {"pass": False, "status": "not evaluated"})
++        passed = yes and ports["pass"] and binding["pass"]
++        return PvResult("lvs", passed, code, status="PASS" if passed else "FAIL", report=str(report), extracted=str(raw), log=str(log), extra={"scope": "OPEN_PDK_LVS", "gds_sha256": ghash, "reference_sha256": nhash, "deck_sha256": self.assets["lvs_deck"][1], "named_ports": ports, "pin_bindings": binding})

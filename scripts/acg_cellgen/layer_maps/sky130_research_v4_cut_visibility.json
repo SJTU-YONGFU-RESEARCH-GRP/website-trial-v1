@@ -1,0 +1,109 @@
+{
+  "schemaVersion": "acg.lef.layer-map.v3",
+  "name": "sky130-research-v4-cut-visibility",
+  "technology": "sky130",
+  "scope": "Research SKY130 exact conductor-owned via cuts and obstructions; no pin-access or site qualification",
+  "boundary": [
+    81,
+    12
+  ],
+  "routing": [
+    {
+      "lef": "met1",
+      "drawing": [
+        68,
+        20
+      ],
+      "labels": [
+        [
+          68,
+          10
+        ],
+        [
+          68,
+          251
+        ],
+        [
+          68,
+          5
+        ]
+      ]
+    },
+    {
+      "lef": "met2",
+      "drawing": [
+        69,
+        20
+      ],
+      "labels": [
+        [
+          69,
+          10
+        ],
+        [
+          69,
+          251
+        ],
+        [
+          69,
+          5
+        ]
+      ]
+    },
+    {
+      "lef": "met3",
+      "drawing": [
+        70,
+        20
+      ],
+      "labels": [
+        [
+          70,
+          10
+        ],
+        [
+          70,
+          251
+        ],
+        [
+          70,
+          5
+        ]
+      ]
+    }
+  ],
+  "met1LabelPurposeEvidence": {
+    "deck": "sky130A/libs.tech/klayout/lvs/sky130.lvs",
+    "deckSha256": "447865a68283a0b21ed3ed48162a273f60703bb11851cc9f59e393bf0120bfa2",
+    "declaration": "met1_label = labels(68,5)",
+    "connection": "connect(met1_con, met1_label)"
+  },
+  "connectivity": [
+    {
+      "lower": "met1",
+      "upper": "met2",
+      "cut": [
+        68,
+        44
+      ],
+      "lef": "via"
+    },
+    {
+      "lower": "met2",
+      "upper": "met3",
+      "cut": [
+        69,
+        44
+      ],
+      "lef": "via2"
+    }
+  ],
+  "upperMetalLabelPurposeEvidence": {
+    "deck": "sky130A/libs.tech/klayout/lvs/sky130.lvs",
+    "deckSha256": "447865a68283a0b21ed3ed48162a273f60703bb11851cc9f59e393bf0120bfa2",
+    "met2Declaration": "met2_label = labels(69,5)",
+    "met2Connection": "connect(met2_con, met2_label)",
+    "met3Declaration": "met3_label = labels(70,5)",
+    "met3Connection": "connect(met3_ncap, met3_label)"
+  }
+}

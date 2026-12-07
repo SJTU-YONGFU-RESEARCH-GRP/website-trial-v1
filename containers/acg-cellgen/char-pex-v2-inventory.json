@@ -1,0 +1,52 @@
+{
+  "schemaVersion": "acg.overlay.inventory.v1",
+  "status": "owner-reported source freeze; not a locked or built overlay",
+  "baseSourceArchiveSha256": "5a9b63b57a9f67d038308ad57fc9009ac9c0968497c30d4046e9278e5c99b840",
+  "assets": [
+    {
+      "path": "scripts/acg_cellgen/char_bridge.py",
+      "sha256": "c6cf59a54d50d45429a25a7f433033b1804f63eaffbdbb4735952ed0220a7714",
+      "role": "characterization-driver"
+    },
+    {
+      "path": "scripts/acg_cellgen/test_char_bridge.py",
+      "sha256": "c1d3478867df1899523b11b301ae512dcb7c280b2bfa0dd599465a83a9a175f6",
+      "role": "test"
+    },
+    {
+      "path": "scripts/acg_cellgen/pex_kpex.py",
+      "sha256": "2f2b1b4221b03d74957f071e61ac67265b8ab513e02b3f6e0bcd194009c1362b",
+      "role": "pex-driver"
+    },
+    {
+      "path": "scripts/acg_cellgen/test_pex_kpex.py",
+      "sha256": "acbe0e7d63f046a6a1b3be8a2ce12f8e24c715756c43d8c9e45f547439045e9a",
+      "role": "test"
+    },
+    {
+      "path": "scripts/acg_cellgen/pex_runtime.md",
+      "sha256": "3043c8b95d24e2f7a1e7aeffe66095dd761770a5d1c01274426163e4ebd611c6",
+      "role": "runtime-documentation"
+    },
+    {
+      "path": "scripts/dtco/scan_libchar.py",
+      "sha256": "ddcf787d424f931329142549c6a6e92b872398bdef08f9796692476b4166e190",
+      "role": "characterization-runner"
+    },
+    {
+      "path": "scripts/dtco/test_scan_libchar.py",
+      "sha256": "85f0cc516c1568107a1318b71cd6ed767d7d6f6f9be7ebfee920c447ac86631b",
+      "role": "test"
+    }
+  ],
+  "externalRequirements": [
+    "Separate Python 3.12 environment with klayout-pex 0.6.5 and klayout 0.30.5",
+    "LibCharX Python 3.9.25 environment and native characterization tools",
+    "locked PDK, model and runtime inputs"
+  ],
+  "notes": "Owner reports INV and NAND characterization pass, XOR3 still running. No image contains these assets yet; separate runtime inputs must be locked and verified.",
+  "authoritativeSourceInventory": {
+    "path": "/home/duhaochen/dtco-m2-inputs/pex-golden/overlay-files.json",
+    "sha256": "7cf0205bdc8f2c5b9b746899d7786888e7ae48e999f58adf63664db4217a6a10"
+  }
+}

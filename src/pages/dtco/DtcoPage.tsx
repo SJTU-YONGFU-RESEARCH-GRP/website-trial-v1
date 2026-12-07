@@ -1,3 +1,6 @@
+import type { AcgWorkflowAttempt } from '../../../shared/contracts/acgCellgen';
+import { useDtcoPairedIbex } from './useDtcoPairedIbex';
+import { DtcoPairedIbexInput } from './DtcoPairedIbexInput';
 import { useEffect, useMemo, useState } from "react";
 import { WorkspaceTabs, type WorkspaceTab } from "../../components/WorkspaceTabs";
 import { Link, useSearchParams } from "react-router-dom";
@@ -16,20 +19,39 @@ import { savedMeasurements, savedPipelineAttempts } from "./resultHelpers";
 import { useDtcoOptimization } from "./useDtcoOptimization";
 import { DtcoOptimizer } from "./DtcoOptimizer";
 import { useDtcoWorkspace } from "./useDtcoWorkspace";
+import { useDtcoScan } from "./useDtcoScan";
+import { DtcoScanInput } from "./DtcoScanInput";
+
 import "../../jobs.css";
 import "../../digital-run.css";
 import "./dtco.css";
+import { DtcoCellArchitectureInput } from "./DtcoCellArchitectureInput";
+
+import { useDtcoCellArchitecture, cellArchitectureAttemptRows, cellArchitectureWorkflowRows, cellArchitectureCapabilities } from "./useDtcoCellArchitecture";
 
 export function DtcoPage(): JSX.Element {
   const state = useDtcoWorkspace();
   const selection = useDtcoSelection();
   const [query] = useSearchParams();
-  const [workflow, setWorkflow] = useState(query.has("selection") ? "selection" : "sizing");
-  const { readOnlyDemo } = useAuth();
+  const [workflow, setWorkflow] = useState(["cell-architecture","paired-ibex"].includes(query.get("workflow")??"") ? query.get("workflow")! : query.has("selection") ? "selection" : query.has("experiment") || query.has("optimization") ? "sizing" : "scan");
+  const { readOnlyDemo, user } = useAuth();
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>("input");
+  const scan = useDtcoScan(readOnlyDemo, activeTab === "results");
+  const cellArchitecture = useDtcoCellArchitecture(user?.id);
+  const paired = useDtcoPairedIbex(user?.id,cellArchitecture.retry);
+  const [librarySelection, setLibrarySelection] = useState<{ owner: string; rows: AcgWorkflowAttempt[] }>();
+  const candidateWorkflows = useMemo(() => {
+    const history = cellArchitecture.workflows;
+    if (!librarySelection || librarySelection.owner !== user?.id) return history;
+    const known = new Set(librarySelection.rows.map(row => row.id));
+    return [...librarySelection.rows, ...history.filter(row => !known.has(row.id))];
+  }, [cellArchitecture.workflows, librarySelection, user?.id]);
+  const cellArchitectureRows = useMemo(() => [...cellArchitectureWorkflowRows(candidateWorkflows), ...cellArchitectureAttemptRows(cellArchitecture.attempts)], [candidateWorkflows, cellArchitecture.attempts]);
   const { options, experiment, form, setForm, history, loading, busy, error, notice, validation, dirty, active, perform } = state;
   const optimization = useDtcoOptimization(options?.optimization, options ?? undefined);
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>("input");
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [refreshingResults, setRefreshingResults] = useState(false);
+  const [refreshResultsError, setRefreshResultsError] = useState<string | null>(null);
   const pipelines = useMemo(() => savedPipelineAttempts(history, optimization.history), [history, optimization.history]);
   const measurements = useMemo(() => savedMeasurements(history, optimization.history), [history, optimization.history]);
   const savedSelections = useDtcoResultSelections(selection.history, selection.run, activeTab === "results");
@@ -43,6 +65,15 @@ export function DtcoPage(): JSX.Element {
     setSelectedIds(rows.filter(row => row.evaluation.id === row.run.result?.baselineEvaluationId || row.label.includes("retained best")).map(row => row.id));
     setRequestedSelection(null);
   }, [requestedSelection, selectionRows]);
+  const refreshResults = async () => {
+    if (refreshingResults) return;
+    setRefreshingResults(true); setRefreshResultsError(null);
+    cellArchitecture.retry(); scan.refresh(); savedSelections.retry();
+    const refreshed = await Promise.allSettled([state.refreshHistory(), selection.refreshHistory(), optimization.refreshHistory()]);
+    const failures = refreshed.flatMap(item => item.status === "rejected" ? [item.reason instanceof Error ? item.reason.message : String(item.reason)] : []);
+    if (failures.length) setRefreshResultsError(`Some result sources could not be refreshed: ${failures.join("; ")}`);
+    setRefreshingResults(false);
+  };
   const selectResults = (ids: string[]) => { setRequestedSelection(null); setSelectedIds(ids); };
 
   const viewResults = (ids: string[]) => {
@@ -56,9 +87,13 @@ export function DtcoPage(): JSX.Element {
     <WorkspaceTabs idPrefix="dtco" active={activeTab} onChange={setActiveTab} />
     <section id="dtco-input-panel" className="workspace-tab-panel workspace-region workspace-region--input" role="tabpanel" aria-labelledby="dtco-input-tab" hidden={activeTab !== "input"}>
     <div className="workspace-region__content">
-    <div className="digital-workflows__heading"><h2>DTCO workflows</h2><p>Configure cell selection or transistor sizing. Measured reports are available in Results.</p></div>
-    <label className="dtco-workflow-choice">DTCO workflow<select aria-label="DTCO workflow" value={workflow} onChange={event => setWorkflow(event.target.value)}><option value="selection">Standard-cell selection</option><option value="sizing">Transistor sizing &amp; sweep</option></select></label>
-    {workflow === "selection" ? <DtcoSelectionInput state={selection} readOnly={readOnlyDemo} onViewResults={id => { setRequestedSelection(id); setActiveTab("results"); }} /> : <>
+    <div className="digital-workflows__heading"><h2>DTCO workflows</h2><p>Configure NMOS W/L scan, inspect cell architecture research, or choose a legacy workflow. Measured reports are available in Results.</p></div>
+    <label className="dtco-workflow-choice">DTCO workflow<select aria-label="DTCO workflow" value={workflow} onChange={event => setWorkflow(event.target.value)}><option value="scan">NMOS W/L scan</option><option value="cell-architecture">Cell architecture exploration</option><option value="paired-ibex">Paired Ibex research</option><option value="selection">Standard-cell selection</option><option value="sizing">Transistor sizing &amp; sweep</option></select></label>
+    {workflow === "paired-ibex" ? <DtcoPairedIbexInput runs={cellArchitecture.pairedRuns} onViewRun={id=>{setSelectedIds([`paired:${id}:reference`,`paired:${id}:treatment`]);setActiveTab("results");}} onCancelRun={readOnlyDemo?undefined:id=>{void paired.cancel(id);}} options={paired.options} loading={paired.loading} busy={paired.busy} error={paired.error} authenticated={!!user} readOnly={readOnlyDemo} onRefresh={paired.refresh} onSubmit={()=>{void paired.submit().then(id=>{if(id){setSelectedIds([`paired:${id}:reference`,`paired:${id}:treatment`]);setActiveTab("results");}});}} /> : workflow === "cell-architecture" ? <>
+      <DtcoCellArchitectureInput available={Boolean(user && cellArchitecture.experimentalOptions?.available)} experimental={cellArchitecture.experimentalOptions ?? undefined} unavailableReason={cellArchitecture.experimentalOptions?.reason ?? cellArchitecture.experimentalError ?? "No experimental catalog is configured for this account."} capabilities={{ ...cellArchitectureCapabilities(cellArchitecture.options), cell_height_tracks: { available: Boolean(cellArchitecture.experimentalOptions?.available), reason: "Experimental height catalog unavailable." }, vth0Scale: { available: Boolean(cellArchitecture.experimentalOptions?.available), reason: "NMOS nominal scaling catalog unavailable." } }} loading={cellArchitecture.loading} error={cellArchitecture.submissionError ?? cellArchitecture.experimentalError ?? cellArchitecture.error} busy={cellArchitecture.submitting} readOnly={readOnlyDemo} matrixBusy={cellArchitecture.cellMatrix.busy} matrixError={cellArchitecture.cellMatrix.error} interactionGroupsLoading={cellArchitecture.candidatePreparation.loading} interactionGroups={cellArchitecture.candidatePreparation.options?.interactionGroups} onSubmitMatrix={(variables,cellName,groupId)=>{void cellArchitecture.cellMatrix.submit({...(groupId?{groupId}:{}),cellName,txArrangement:variables.tx_arrangement,pinAccessCount:variables.pin_access_count,pinOffsetPhase:variables.pin_offset_phase}).then(row=>{if(row){setSelectedIds(row.children.flatMap(c=>c.workflowId?[`workflow:${c.workflowId}`]:[]));setActiveTab('results');}});}} onSubmit={(variables,cellName) => { void cellArchitecture.submit(variables,cellName).then(id => { if (id) { setSelectedIds(previous => [...new Set([...previous, `workflow:${id}`])]); setActiveTab("results"); } }); }} />
+      <p className="hint">Inspect recorded research attempts in Results. Submission requires an authenticated account and an explicitly configured experimental catalog. A network-error retry of the same settings reuses its unresolved request key. Refresh only reloads capabilities and history.</p>
+      <button className="jobs-secondary-button" type="button" disabled={cellArchitecture.loading} onClick={cellArchitecture.retry}>Refresh native capabilities and attempts</button>
+    </> : workflow === "scan" ? <><h3>Configure NMOS W/L scan</h3>{scan.loading ? <p role="status">Loading authoritative scan lock…</p> : null}{scan.error ? <p className="jobs-notice jobs-notice--error" role="alert">{scan.error}</p> : null}{scan.options && !scan.options.available ? <p className="jobs-notice jobs-notice--warning">Scan execution unavailable: {scan.options.reason ?? "Required scan execution adapters are unavailable."}</p> : null}{readOnlyDemo ? <p className="jobs-notice jobs-notice--warning">Scan submission is disabled in read-only mode.</p> : null}<DtcoScanInput lock={scan.options?.lock ?? null} unavailableReason={scan.loading ? "Loading lock" : scan.options?.reason ?? scan.error ?? "No authoritative lock is configured"} busy={scan.busy || scan.loading || readOnlyDemo || !scan.options?.available || !scan.options.lockDigest} onSubmit={request => { void scan.submit(request).then(id => { if (id) setActiveTab("results"); }); }} /></> : workflow === "selection" ? <DtcoSelectionInput state={selection} readOnly={readOnlyDemo} onViewResults={id => { setRequestedSelection(id); setActiveTab("results"); }} /> : <>
 
     {options ? <DtcoOptimizer options={options} readOnly={readOnlyDemo} state={optimization} onViewResults={() => viewResults(measurements.filter(row => row.origin === "optimization" && row.sourceId === optimization.run?.id).map(row => row.id))} /> : null}
     <p className="jobs-notice jobs-notice--warning dtco-scope"><strong>Measurement scope:</strong> {dtcoScope(form ?? undefined)}</p>
@@ -122,10 +157,22 @@ export function DtcoPage(): JSX.Element {
     </section>
     <section id="dtco-results-panel" className="workspace-tab-panel workspace-region workspace-region--result" role="tabpanel" aria-labelledby="dtco-results-tab" hidden={activeTab !== "results"}>
       <div className="workspace-region__content">
+        {paired.error ? <p role="alert" className="jobs-notice jobs-notice--error">{paired.error}</p> : null}
+        {refreshResultsError ? <p role="alert" className="jobs-notice jobs-notice--error">{refreshResultsError}</p> : null}
+        {cellArchitecture.loading ? <p role="status">Loading cell architecture attempts…</p> : null}
+        {cellArchitecture.readError ? <p className="jobs-notice jobs-notice--error" role="alert">Cell architecture attempts could not be loaded: {cellArchitecture.readError}</p> : null}
+        {cellArchitecture.fixedLayoutError && <p role="alert" className="jobs-notice jobs-notice--error">Fixed-candidate layouts could not be loaded. {cellArchitecture.fixedLayoutError}</p>}
+        {cellArchitecture.sampledLayoutError && <p role="alert" className="jobs-notice jobs-notice--error">Sampled layouts could not be loaded. {cellArchitecture.sampledLayoutError}</p>}
+        {scan.readError ? <p role="alert">{scan.readError}</p> : null}
+        <button className="jobs-secondary-button" type="button" disabled={refreshingResults || cellArchitecture.loading} onClick={() => void refreshResults()}>{refreshingResults ? "Refreshing results…" : "Refresh Results"}</button>
         {savedSelections.loading ? <p role="status">Loading completed standard-cell evaluations…</p> : null}
         {savedSelections.errors.length ? <details className="jobs-notice jobs-notice--warning"><summary>Some saved selection reports could not be loaded</summary>{savedSelections.errors.map(error => <p key={error}>{error}</p>)}<button type="button" className="jobs-secondary-button" onClick={savedSelections.retry}>Retry saved reports</button></details> : null}
         {savedSelections.runs.some(run => run.result && !completeSelectionResult(run.result)) ? <p className="jobs-notice">{savedSelections.runs.filter(run => run.result && !completeSelectionResult(run.result)).length} timing-only selection runs are archived because their circuit GDS flow is incomplete. Open Input, choose a saved run and use Complete layout flow.</p> : null}
-        <DtcoResults rows={allResults} selectedIds={selectedIds} onSelect={selectResults} active={activeTab === "results"} pipelines={pipelines} />
+        <DtcoResults cellMatrix={cellArchitecture.cellMatrix} onViewCandidatePair={id=>{cellArchitecture.retry();setSelectedIds([`paired:${id}:reference`,`paired:${id}:treatment`]);setActiveTab("results");}} candidatePreparation={cellArchitecture.candidatePreparation} candidateWorkflows={candidateWorkflows} libraryOwner={user?.id} onSelectLibrary={user ? rows => {
+          setLibrarySelection({ owner: user.id, rows });
+          selectResults(rows.map(row => `workflow:${row.id}`));
+          document.getElementById('dtco-candidate-preparation')?.scrollIntoView({ block: 'start' });
+        } : undefined} candidateReadOnly={readOnlyDemo} onCancelCellWorkflow={readOnlyDemo ? undefined : id => { void cellArchitecture.cancelWorkflow(id); }} cancellingCellWorkflowId={cellArchitecture.cancellingWorkflowId} cellWorkflowCancellationError={cellArchitecture.cancellationError} rows={allResults} selectedIds={selectedIds} onSelect={selectResults} active={activeTab === "results"} pipelines={pipelines} goldenPv={cellArchitecture.goldenPv} onCancelPair={readOnlyDemo?undefined:id=>{void paired.cancel(id);}} cancellingPair={paired.busy} pairedRuns={cellArchitecture.pairedRuns} pairedReadError={cellArchitecture.pairedReadError} sampledLayouts={cellArchitecture.sampledLayouts} researchDiagnostics={cellArchitecture.researchDiagnostics} cellInteractions={cellArchitecture.cellInteractions} nativeRows={cellArchitectureRows} onCancelScan={readOnlyDemo ? undefined : id => { void scan.cancel(id); }} cancellingScan={scan.cancelling} scans={scan.history.map(item => ({ ...item, detail: scan.details?.[item.id] ?? (scan.detail?.id === item.id ? scan.detail : undefined) }))} />
       </div>
     </section>
   </div>;

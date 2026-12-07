@@ -125,6 +125,7 @@ describe("persistent measured DTCO optimizer",()=>{
    const prepared=await mocks.prepare(f.repositories,f.storage,f.repositories.jobs.get(reserved.attempt.jobId)!,f.repositories.dtco.get(initial.experimentId)!.definition,initial.iterations[0]!.candidate);
    f.repositories.jobs.setDraft(reserved.attempt.jobId,prepared.inputManifest,prepared.parameters,prepared.capabilityVersion,prepared.toolConfigurations,prepared.toolVersions,prepared.plan);
    const supervisor=new WorkerSupervisor(f.repositories,new ModuleRegistry(),f.storage,loadConfig().queueConcurrency);
+   await supervisor.start();
    expect(f.repositories.dtcoOptimizations.get(initial.id)!.iterations[0]!.status).toBe("preparation_failed");await supervisor.stop();
    await f.coordinator.tick();let run=f.repositories.dtcoOptimizations.get(initial.id)!;
    expect(run.status).toBe("paused");expect(run.allowedActions).toContain("resume");

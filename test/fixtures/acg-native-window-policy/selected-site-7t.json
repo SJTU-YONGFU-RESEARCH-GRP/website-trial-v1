@@ -1,0 +1,196 @@
+{
+  "schemaVersion": "acg.test.native-window-selected-site.v1",
+  "testOnly": true,
+  "description": "Recorded 7T emitted sidecar/config only. Unit tests build explicitly synthetic master geometry and AP records; not actual OpenROAD integration evidence.",
+  "recordedEvidence": {
+    "nativeAccessSha256": "56475a66cba8cf1b9a726d9991c5d77c12164a17806576e9ec55c8b810f1fa27",
+    "sourceDirectory": "/home/duhaochen/dtco-m2-inputs/sky130-phase2/stepped-well-v1/access-selected-site-v1",
+    "independentPvReceiptSha256": "e5916fb3572dcb1c9fd784f00e3b6a23d5e8970cfc0fce5ebbde0d028b8d6e56"
+  },
+  "nativeSelection": {
+    "count": 1,
+    "dbuPerNm": 4,
+    "gdsDbuUm": "0.00025",
+    "globalGridNm": {
+      "xOrigin": 230,
+      "xPitch": 460,
+      "yOrigin": 170,
+      "yPitch": 340
+    },
+    "nativeM1Connectors": [
+      {
+        "net": "Y",
+        "rectNm": [
+          1480,
+          865,
+          2160,
+          1045
+        ]
+      },
+      {
+        "net": "Y",
+        "rectNm": [
+          1980,
+          865,
+          2160,
+          1620
+        ]
+      },
+      {
+        "net": "A",
+        "rectNm": [
+          2440,
+          760,
+          2620,
+          945
+        ]
+      },
+      {
+        "net": "A",
+        "rectNm": [
+          2440,
+          765,
+          3050,
+          945
+        ]
+      }
+    ],
+    "nativeM1Envelopes": [
+      {
+        "net": "A",
+        "rectNm": [
+          2370,
+          720,
+          2690,
+          980
+        ]
+      },
+      {
+        "net": "Y",
+        "rectNm": [
+          1910,
+          1400,
+          2230,
+          1660
+        ]
+      }
+    ],
+    "orientation": "R0",
+    "phase": 0,
+    "qualification": "experimental-screening-only",
+    "rowOriginNm": [
+      0,
+      0
+    ],
+    "schemaVersion": "acg.sky130.access-selection.v1",
+    "shapeMode": "selected-site-v1",
+    "top": "sky130_inverter_placement_replay",
+    "validatedSelectedCounts": {
+      "A": 1,
+      "Y": 1
+    },
+    "windows": [
+      {
+        "centerNm": [
+          2530,
+          850
+        ],
+        "futureM2LandingNm": [
+          2400,
+          690,
+          2660,
+          1010
+        ],
+        "futureVia1Nm": [
+          2455,
+          775,
+          2605,
+          925
+        ],
+        "globalYIndex": 2,
+        "m1LandingNm": [
+          2370,
+          720,
+          2690,
+          980
+        ],
+        "net": "A"
+      },
+      {
+        "centerNm": [
+          2070,
+          1530
+        ],
+        "futureM2LandingNm": [
+          1940,
+          1370,
+          2200,
+          1690
+        ],
+        "futureVia1Nm": [
+          1995,
+          1455,
+          2145,
+          1605
+        ],
+        "globalYIndex": 4,
+        "m1LandingNm": [
+          1910,
+          1400,
+          2230,
+          1660
+        ],
+        "net": "Y"
+      }
+    ],
+    "witnessUnits": "nm"
+  },
+  "config": {
+    "tech": "sky130",
+    "width_diff_gap": 0,
+    "net_diff_gap": 1,
+    "nmos_max_fin": 3,
+    "pmos_max_fin": 3,
+    "min_od_jog": 1,
+    "max_step": 10,
+    "min_transistor_num": 1,
+    "max_intra_net_num": 10,
+    "num_solutions": 10,
+    "route_solutions": 1,
+    "relaxation": 0,
+    "route_accept": 12,
+    "folding_style": "dynamic",
+    "merge_group": false,
+    "logical_partition": false,
+    "remove_sym": true,
+    "remove_dom": true,
+    "branch_bound": true,
+    "refine_sol": false,
+    "avoid_gatecut": false,
+    "min_m2": true,
+    "min_m1": true,
+    "gds_fallback_rect_on_polygon_error": true,
+    "gen_gds": true,
+    "track_num": 7,
+    "m1_dir": "BOTH",
+    "m2_dir": "BOTH",
+    "experimental_sky130_contact_plan": true,
+    "routing_algorithm": "z3_flow",
+    "routing_stage_enable": false,
+    "routing_last_resort_stage_enable": false,
+    "z3_portfolio_enable": false,
+    "routing_stage_base_timeout_ms": 90000,
+    "gate_pin_expand_adjacent": true,
+    "experimental_sky130_expand_diffusion_tracks": true,
+    "placement_only": false,
+    "experimental_sky130_local_fixed_plan": true,
+    "experimental_sky130_access": {
+      "count": 1,
+      "phase": 0,
+      "rowXNm": 0,
+      "rowYNm": 0,
+      "orientation": "R0",
+      "shapeMode": "selected-site-v1"
+    }
+  }
+}

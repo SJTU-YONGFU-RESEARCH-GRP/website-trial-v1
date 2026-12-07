@@ -1,0 +1,13 @@
+# Read-only research diagnostic inspection
+
+This optional authenticated catalog exposes retained external research evidence in the existing DTCO Results picker and comparison. It does not create jobs, registry qualifications or official golden controls. It supplies no PPA or timing values.
+
+Administrators configure EDA_ACG_RESEARCH_DIAGNOSTICS_PATH and EDA_ACG_RESEARCH_DIAGNOSTICS_SHA256. The catalog schema is acg.research-diagnostic.catalog.v1 and contains at most four entries. Each entry has a slug id, title, explicit allowedOwnerIds and files keyed by gds, source-reference, pv-receipt, route-receipt, merge-audit, pv-summary, sky130A_mr, sky130A_feol, lvs-database and independent-review. Each file binds an absolute admin-controlled path, SHA-256 and exact positive sizeBytes. No API accepts a client filesystem path.
+
+This initial read model deliberately validates the retained six-signal latch diagnostic receipt versions, exact eight named ports, 36-device independent cross-reference review, pinned deck identities and empty DRC reports. A different experiment requires an explicit reviewed verifier extension. Missing or changed evidence is unavailable. Every list/download/preview verifies source hashes afresh with bounded stable reads; rendering uses the existing trusted GDS renderer and queue.
+
+GET /api/acg-cellgen/research-diagnostics returns only the authenticated user's allowed entries. Unlisted administrators receive an empty catalog. Anonymous requests require authentication. GET /api/acg-cellgen/research-diagnostics/:id/artifacts/:role downloads verified bytes; GET /api/acg-cellgen/research-diagnostics/:id/preview renders the actual GDS. Both are owner filtered, read only and private/no-store. The public runner has no catalog authorization.
+
+The real local catalog is /home/duhaochen/AI-Core-Workshop/evidence/acg-latch-research-diagnostic-catalog-v1/catalog.json. It allows only the existing enabled admin account. Its routed GDS SHA-256 is 2d511525a758a1c9b6248bb334be13eedc08a965d0e4c3d90a0257641eadbede. Both pinned DRC reports contain zero markers; a separate direct LVSDB review binds eight exact self-mapped ports and 36 device pairs. Original intermediate receipts retain their earlier pending-review states; the catalog combines them with the later independent review without rewriting them.
+
+Scope remains two fixed latch instances and six physical signal escape nets. No functional circuit test, PG continuity, general placement, library qualification, full-flow eligibility or production symmetry admission is implied. Tests labeled synthetic check the verifier and UI only; they are not native verification evidence.

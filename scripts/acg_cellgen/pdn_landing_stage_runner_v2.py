@@ -1,0 +1,33 @@
+"""Bounded one-process launcher; requires an immutable request and scheduler lease."""
+import os,sys,json,hashlib
+from pathlib import Path
+S=Path('/home/duhaochen/dtco-m2-inputs/research-pdn-fixture-v1')
+sys.path.insert(0,str(S))
+from supervisor import run
+from pdn_landing_stage_v2 import validate,digest
+
+def main(request, expected_hash, lease, lease_hash, runner_dir):
+ request=Path(request); lease=Path(lease); runner_dir=Path(runner_dir)
+ if not all(p.is_absolute() for p in (request,lease,runner_dir)): raise ValueError('absolute paths required')
+ if digest(request)!=expected_hash or digest(lease)!=lease_hash: raise ValueError('request or lease changed')
+ req=json.loads(request.read_text()); validate(req)
+ if req.get('runnerPath')!=str(Path(__file__).resolve()) or req.get('stagePath')!=str(Path(__file__).with_name('pdn_landing_stage_v2.py').resolve()): raise ValueError('source path mismatch')
+ for p in (req['runnerPath'],req['stagePath'],str(S/'supervisor.py'),req['openroadExecutable']):
+  if p not in req['bindings']: raise ValueError('unbound executable or helper')
+ if req.get('timeoutSeconds')!=600 or req.get('cleanupSeconds')!=4: raise ValueError('unsupported resource envelope')
+ runner_dir.mkdir(parents=True,exist_ok=False)
+ env={k:v for k,v in os.environ.items() if k in ('PATH','HOME','LANG','LC_ALL')}; env.update(OMP_NUM_THREADS='1',OPENBLAS_NUM_THREADS='1',MKL_NUM_THREADS='1',LC_ALL='C',ACG_PDN_REQUEST=str(request),ACG_PDN_REQUEST_SHA256=expected_hash)
+ argv=[req['openroadExecutable'],'-exit','-threads','1','-python',req['stagePath']]
+ (runner_dir/'invocation.json').write_text(json.dumps({'argv':argv,'requestSha256':expected_hash,'leaseSha256':lease_hash,'threadEnvironment':{k:env[k] for k in ('OMP_NUM_THREADS','OPENBLAS_NUM_THREADS','MKL_NUM_THREADS','LC_ALL','ACG_PDN_REQUEST','ACG_PDN_REQUEST_SHA256')}},indent=2)+'\n')
+ proc=run(argv,runner_dir/'native.log',runner_dir/'process.json',600,env)
+ errors=[]
+ try:
+  validate(req)
+  if digest(request)!=expected_hash or digest(lease)!=lease_hash: raise ValueError('request or lease changed')
+ except Exception as e: errors.append(repr(e))
+ ok=not errors and proc['status']=='COMPLETED' and proc.get('exitCode')==0 and proc.get('groupAbsent')
+ (runner_dir/'result.json').write_text(json.dumps({'schema':'acg.placed-pdn-stage-execution.v1','status':'PASS' if ok else 'FAIL','process':proc,'revalidationErrors':errors,'eligibleForFlow':False},indent=2)+'\n')
+ return 0 if ok else 1
+if __name__=='__main__':
+ if len(sys.argv)!=6: raise ValueError('request request-sha lease lease-sha fresh-runner-dir required')
+ sys.exit(main(*sys.argv[1:]))

@@ -1,0 +1,30 @@
+FROM docker.io/library/ubuntu@sha256:45e9ddc6895604674618a409ca9f73d301da8fdb75fe330e8e9a27b3b219e4ad
+ARG DEBIAN_FRONTEND=noninteractive
+# Ubuntu snapshot freezes package resolution, including transitive dependencies.
+RUN printf '%s\n' 'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261117T000000Z jammy main universe' 'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261117T000000Z jammy-updates main universe' 'deb [check-valid-until=no] https://snapshot.ubuntu.com/ubuntu/20261117T000000Z jammy-security main universe' > /etc/apt/sources.list
+COPY cmake.tar.gz klayout.deb source.tar.gz /tmp/inputs/
+RUN --mount=type=secret,id=hostca,mode=0444 echo '96d79367dcafb47d606573a4687021d3cb18dd53d83458fc1d6d9c89bf31b553  /tmp/inputs/cmake.tar.gz' | sha256sum -c - && \
+    echo '18235fb899620079b2ab449f92908cbb53d921456ae09438ca722570cd154f87  /tmp/inputs/klayout.deb' | sha256sum -c - && \
+    echo '5a9b63b57a9f67d038308ad57fc9009ac9c0968497c30d4046e9278e5c99b840  /tmp/inputs/source.tar.gz' | sha256sum -c - && \
+    apt-get -o Acquire::https::CaInfo=/run/secrets/hostca update && apt-get -o Acquire::https::CaInfo=/run/secrets/hostca install -y --no-install-recommends ca-certificates build-essential python3 /tmp/inputs/klayout.deb && \
+    mkdir -p /opt/cmake /src && tar -xzf /tmp/inputs/cmake.tar.gz --strip-components=1 -C /opt/cmake && \
+    tar -xzf /tmp/inputs/source.tar.gz -C /src && rm -rf /var/lib/apt/lists/* /tmp/inputs
+ENV PATH=/opt/cmake/bin:$PATH
+RUN --mount=type=secret,id=hostca,mode=0444 apt-get -o Acquire::https::CaInfo=/run/secrets/hostca update && apt-get -o Acquire::https::CaInfo=/run/secrets/hostca install -y --no-install-recommends python3-distutils && rm -rf /var/lib/apt/lists/*
+RUN cmake -S /src/tools/z3 -B /tmp/z3-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr/local -DZ3_BUILD_EXECUTABLE=ON -DPYTHON_EXECUTABLE=/usr/bin/python3 && \
+    cmake --build /tmp/z3-build --parallel 4 && \
+    DESTDIR=/src/tools/z3/build/install cmake --install /tmp/z3-build && \
+    cmake -S /src/proj/autocellgen-MR -B /tmp/mr-build -DCMAKE_BUILD_TYPE=Release && \
+    cmake --build /tmp/mr-build --target autocell --parallel 4 && \
+    mkdir -p /opt/acg/bin /opt/acg/lib /opt/acg/profiles && \
+    cp /tmp/mr-build/bin/autocell /opt/acg/bin/ && \
+    cp -a /src/tools/z3/build/install/usr/local/lib/libz3.so* /opt/acg/lib/ && \
+    cp -a /src/proj/autocellgen-MR/config/gf180 /opt/acg/profiles/ && \
+    cp -a /src/proj/autocellgen-MR/config/sky130 /opt/acg/profiles/ && \
+    cp /src/tools/z3/build/install/usr/local/bin/z3 /opt/acg/bin/ && \
+    dpkg-query -W -f='${Package}=${Version}\n' | sort > /opt/acg/ubuntu-packages.txt && \
+    rm -rf /tmp/z3-build /tmp/mr-build
+ENV PATH=/opt/acg/bin:$PATH LD_LIBRARY_PATH=/opt/acg/lib
+WORKDIR /work
+USER 65534:65534
+CMD ["autocell", "--help"]

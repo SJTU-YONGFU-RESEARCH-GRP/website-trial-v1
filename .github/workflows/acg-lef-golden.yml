@@ -1,0 +1,53 @@
+name: AutoCellGen LEF golden
+on:
+  workflow_dispatch:
+  push:
+    branches: [dhc]
+    paths:
+      - 'scripts/acg_cellgen/**'
+      - '.github/workflows/acg-lef-golden.yml'
+  pull_request:
+    paths:
+      - 'scripts/acg_cellgen/**'
+      - '.github/workflows/acg-lef-golden.yml'
+  schedule:
+    - cron: '23 2 * * *'
+permissions:
+  contents: read
+jobs:
+  golden:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    env:
+      QT_QPA_PLATFORM: offscreen
+      OMP_NUM_THREADS: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install hash-pinned KLayout 0.30.5
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 --output /tmp/klayout.deb https://www.klayout.org/downloads/Ubuntu-22/klayout_0.30.5-1_amd64.deb
+          echo '18235fb899620079b2ab449f92908cbb53d921456ae09438ca722570cd154f87  /tmp/klayout.deb' | sha256sum -c -
+          sudo apt-get update
+          sudo apt-get install -y /tmp/klayout.deb
+          klayout -v | grep -F 'KLayout 0.30.5'
+      - name: Check mandatory golden inputs and fail-closed checker
+        run: python3 -m unittest scripts.acg_cellgen.test_ci_lef_golden -v
+      - name: Export frozen native INV and verify exact GDS-to-LEF SIZE parity
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          test ! -e artifacts/acg-lef-golden
+          timeout --signal=TERM --kill-after=5s 60s klayout -b -r scripts/acg_cellgen/ci_lef_golden.py -rd outputDirectory="$GITHUB_WORKSPACE/artifacts/acg-lef-golden"
+          test -s artifacts/acg-lef-golden/receipt.json
+      - name: Check wider exporter regressions
+        run: python3 -m unittest scripts.acg_cellgen.test_lef_writer -v
+      - name: Retain golden LEF, request and hash-bound parity receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: acg-lef-golden-${{ github.run_id }}
+          path: artifacts/acg-lef-golden/
+          if-no-files-found: error

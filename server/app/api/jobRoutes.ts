@@ -1,3 +1,6 @@
+import { PAIRED_ARTIFACT_MAX_BYTES } from '../../modules/acgCellgen/pairedArtifactLimits.ts';
+import { assertPairedArtifactAccess } from '../../modules/acgCellgen/pairedArtifactAccess.ts';
+import { readBoundedPreviewFile } from '../../modules/dtco/previewRoutes.ts';
 import { MODULE_IDS } from "../../../shared/contracts/v1.ts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
@@ -33,7 +36,8 @@ export function registerJobRoutes(app: FastifyInstance, repositories: Repositori
     const query = request.query as { moduleId?: ModuleId; status?: JobStatus; ownerId?: string; cursor?: string; limit?: string; from?: string; to?: string };
     const ownerId = request.edaUser!.role === "admin" ? query.ownerId : request.edaUser!.id;
     const rows = repositories.jobs.list({ ownerId, moduleId: query.moduleId, status: query.status, cursor: query.cursor, limit: Number(query.limit || 50), from: query.from, to: query.to });
-    return sendList(reply, rows, rows.length ? rows.at(-1)!.updatedAt : null);
+    const visible = rows.filter(row => row.moduleId !== "acg-paired-ibex");
+    return sendList(reply, visible, rows.length ? rows.at(-1)!.updatedAt : null);
   });
 
   app.get("/api/jobs/:jobId", { preHandler: [allowPublicRunner(repositories)], schema: { tags: ["jobs"] } }, async (request) => {
@@ -62,6 +66,7 @@ export function registerJobRoutes(app: FastifyInstance, repositories: Repositori
 
   app.post("/api/jobs/:jobId/cancel", { preHandler: [allowPublicRunner(repositories), csrfGuardOrPublicRunner(repositories)], schema: { tags: ["jobs"] } }, async (request) => {
     const job = ownedJob(request, repositories);
+    if (repositories.database.sqlite.prepare("SELECT id FROM dtco_scan_stages WHERE job_id=?").get(job.id)) throw new ApiError(409, "DTCO_ROUTE_REQUIRED", "Cancel a scan through its batch API");
     if (new DtcoPipelineRepository(repositories).requestCancel(job.id)) { workers?.cancel(job.id); }
     else if (job.status === "queued" || job.status === "running") { repositories.jobs.requestCancel(job.id); workers?.cancel(job.id); }
     else throw new ApiError(409, "JOB_NOT_CANCELLABLE", `job in ${job.status} state cannot be cancelled`);
@@ -108,6 +113,14 @@ export function registerJobRoutes(app: FastifyInstance, repositories: Repositori
   });
   app.get("/api/artifacts/:artifactId/download", { preHandler: [allowPublicRunner(repositories)], schema: { tags: ["artifacts"] } }, async (request, reply) => {
     const artifact = repositories.artifacts.get(String((request.params as { artifactId?: string }).artifactId || "")); if (!artifact) throw new ApiError(404, "NOT_FOUND", "artifact not found");
+    if (artifact.moduleId === 'acg-paired-ibex') {
+      const original = {...artifact};
+      await assertPairedArtifactAccess(request, repositories, storage, original);
+      const filePath = await storage.resolveExisting(original.relativePath);
+      const bytes = await readBoundedPreviewFile(filePath, PAIRED_ARTIFACT_MAX_BYTES, original.sizeBytes, original.sha256);
+      await assertPairedArtifactAccess(request, repositories, storage, original);
+      return reply.type(original.mediaType).header('Cache-Control', 'private, no-store').header('Content-Disposition', `attachment; filename="${path.basename(filePath).replaceAll('"', '')}"`).send(bytes);
+    }
     if (artifact.visibility !== "published") {
       assertOwnerOrAdmin(request, artifact.ownerId);
       if (request.edaUser?.role === "admin" && request.edaUser.id !== artifact.ownerId) repositories.audit.write(request.edaUser.id, "artifact.admin_download", "artifact", artifact.id, { ownerId: artifact.ownerId }, request.ip, request.headers["user-agent"] || null);
@@ -165,11 +178,11 @@ function cartesianPoints(dimensions: Record<string, JsonPrimitive[]>): JsonObjec
 
 function ownedJob(request: Parameters<typeof assertOwnerOrAdmin>[0], repositories: Repositories) {
   const id = String((request.params as { jobId?: string }).jobId || ""); const job = repositories.jobs.get(id);
-  if (!job) throw new ApiError(404, "NOT_FOUND", "job not found"); assertOwnerOrAdmin(request, job.ownerId); return job;
+  if (!job || job.moduleId === "acg-paired-ibex") throw new ApiError(404, "NOT_FOUND", "job not found"); assertOwnerOrAdmin(request, job.ownerId); return job;
 }
 
 function assertNotPipelineChild(repositories:Repositories,jobId:string):void {
- if(repositories.database.sqlite.prepare("SELECT id FROM dtco_pipeline_nodes WHERE job_id=?").get(jobId))throw new ApiError(409,"DTCO_ROUTE_REQUIRED","use the DTCO point API; integrated children are immutable and retry with the whole point");
+ if(repositories.database.sqlite.prepare("SELECT id FROM dtco_pipeline_nodes WHERE job_id=?").get(jobId) || repositories.database.sqlite.prepare("SELECT id FROM dtco_scan_stages WHERE job_id=?").get(jobId))throw new ApiError(409,"DTCO_ROUTE_REQUIRED","use the DTCO point API; integrated children are immutable and retry with the whole point");
 }
 
 function assertModuleAllowed(request: Parameters<typeof assertOwnerOrAdmin>[0], job: JobRecordV1): void {

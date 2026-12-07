@@ -1,0 +1,46 @@
+--- a/Router.cpp
++++ b/Router.cpp
+@@ -809,8 +809,8 @@
+ 	geometry.bottom_power_track = bottom_rail_row(local_grid_rows);
+ 	geometry.expand_gate_adjacent = setting.gate_pin_expand_adjacent;
+ 	terminal_projection = TerminalExtractor::project(topology, routing_technology, geometry);
+-    if (setting.experimental_sky130_contact_plan && setting.gate_pin_expand_adjacent) {
+-        // Experimental single-row gate access: offer adjacent signal tracks only
++    if (setting.experimental_sky130_contact_plan && (setting.gate_pin_expand_adjacent || setting.experimental_sky130_expand_diffusion_tracks)) {
++        // Experimental single-row terminal access: offer adjacent signal tracks only
+         // when the immutable contact plan supports the actual gate and no other
+         // terminal has reserved that grid point. The SAT and emitter still use
+         // the same selected, collision-checked contact plan.
+@@ -821,7 +821,9 @@
+         std::map<std::string, std::size_t> indices;
+         for (auto& terminal : terminal_projection.route_terminals) {
+             auto& group = terminal_projection.groups_by_net.at(terminal.expected_net).at(indices[terminal.expected_net]++);
+-            if (terminal.kind != RouteTerminalKind::GateRun) continue;
++            const bool expand_gate = terminal.kind == RouteTerminalKind::GateRun && setting.gate_pin_expand_adjacent;
++            const bool expand_diffusion = terminal.kind == RouteTerminalKind::DiffusionComponent && setting.experimental_sky130_expand_diffusion_tracks;
++            if (!expand_gate && !expand_diffusion) continue;
+             const auto original = terminal.access_points;
+             for (const auto& point : original) for (int dy : {-1, 1}) {
+                 RouteGridPoint alternative{point.layer, point.x, point.y + dy};
+--- a/main.cpp
++++ b/main.cpp
+@@ -475,6 +475,9 @@
+     setting.routing_last_resort_timeout_ms = config.value("routing_last_resort_timeout_ms", 150 * 60000);
+     setting.routing_algorithm = config.value("routing_algorithm", "candidate_sat");
+     setting.experimental_sky130_contact_plan = config.value("experimental_sky130_contact_plan", false);
++    setting.experimental_sky130_expand_diffusion_tracks = config.value("experimental_sky130_expand_diffusion_tracks", false);
++    if (setting.experimental_sky130_expand_diffusion_tracks && !setting.experimental_sky130_contact_plan)
++        throw std::runtime_error("experimental diffusion tracks require the SKY130 contact plan");
+     if (setting.experimental_sky130_contact_plan &&
+         (setting.tech != "sky130" || setting.routing_algorithm != "z3_flow")) {
+         std::cerr << "ERROR: experimental_sky130_contact_plan requires tech sky130 and routing_algorithm z3_flow" << std::endl;
+--- a/setting.h
++++ b/setting.h
+@@ -64,6 +64,7 @@
+     // or "z3_flow" (legacy full-grid multi-commodity-flow SMT).
+     std::string routing_algorithm = "candidate_sat";
+     bool experimental_sky130_contact_plan = false;
++    bool experimental_sky130_expand_diffusion_tracks = false;
+     /// Rule file passed on the command line. Retained so routing technology is
+     /// built from the same authoritative PDK source as the legacy emitter.
+     std::string routing_rules_path;

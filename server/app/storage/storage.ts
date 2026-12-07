@@ -24,9 +24,13 @@ export class StorageService {
   private realRoot = "";
   constructor(readonly root: string) {}
 
+  async openExistingRoot(): Promise<void> {
+    this.realRoot = await fsp.realpath(this.root);
+  }
+
   async initialize(): Promise<void> {
     await fsp.mkdir(this.root, { recursive: true, mode: 0o750 });
-    this.realRoot = await fsp.realpath(this.root);
+    await this.openExistingRoot();
     for (const directory of ["jobs", "drafting", "publishing", "results"]) await fsp.mkdir(path.join(this.realRoot, directory), { recursive: true, mode: 0o750 });
   }
 

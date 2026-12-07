@@ -6,7 +6,39 @@ import json
 import math
 from pathlib import Path
 
-def render(root, output):
+POLYGON_BUDGET = 250000
+
+
+def direct_polygon_count(cell):
+    count = sum(max(1, p.repetition.size) for p in cell.polygons)
+    return count + sum(p.num_paths * max(1, p.repetition.size) for p in cell.paths)
+
+
+def hierarchy_exceeds_budget(cells):
+    counts = {}
+    visiting = set()
+
+    def count(cell):
+        if cell.name in counts:
+            return counts[cell.name]
+        if cell.name in visiting:
+            raise ValueError("Cyclic GDS cell reference")
+        visiting.add(cell.name)
+        total = direct_polygon_count(cell)
+        for ref in cell.references:
+            if total > POLYGON_BUDGET:
+                break
+            if isinstance(ref.cell, str):
+                raise ValueError("Unresolved GDS cell reference")
+            total += max(1, ref.repetition.size) * count(ref.cell)
+        visiting.remove(cell.name)
+        counts[cell.name] = total
+        return total
+
+    return sum(count(cell) for cell in cells) > POLYGON_BUDGET
+
+
+def render(root, output, chip_overview=False):
     import gdstk
     from PIL import Image, ImageDraw
     root = root.resolve(strict=True)
@@ -24,15 +56,25 @@ def render(root, output):
                 raise ValueError("GDS exceeds preview size budget")
             library = gdstk.read_gds(str(filename))
             polygons = []
-            for cell in library.top_level():
-                polygons.extend(cell.get_polygons(apply_repetitions=True, include_paths=True, depth=None))
-            if not polygons or len(polygons) > 250000:
+            cells = library.top_level()
+            overview = chip_overview and hierarchy_exceeds_budget(cells)
+            if overview and len(cells) != 1:
+                raise ValueError("Chip overview requires one top cell")
+            for cell in cells:
+                if overview and direct_polygon_count(cell) > POLYGON_BUDGET:
+                    raise ValueError("Top-level geometry exceeds preview budget")
+                polygons.extend(cell.get_polygons(apply_repetitions=True, include_paths=True,
+                                                  depth=0 if overview else None))
+            if not polygons or len(polygons) > POLYGON_BUDGET:
                 raise ValueError("Empty geometry or polygon budget exceeded")
-            points = [p.points for p in polygons]
-            x0 = min(float(p[:, 0].min()) for p in points)
-            x1 = max(float(p[:, 0].max()) for p in points)
-            y0 = min(float(p[:, 1].min()) for p in points)
-            y1 = max(float(p[:, 1].max()) for p in points)
+            if overview:
+                (x0, y0), (x1, y1) = cells[0].bounding_box()
+            else:
+                points = [p.points for p in polygons]
+                x0 = min(float(p[:, 0].min()) for p in points)
+                x1 = max(float(p[:, 0].max()) for p in points)
+                y0 = min(float(p[:, 1].min()) for p in points)
+                y1 = max(float(p[:, 1].max()) for p in points)
             if not all(math.isfinite(x) for x in [x0,x1,y0,y1]) or x1 <= x0 or y1 <= y0:
                 raise ValueError("Invalid GDS geometry extent")
             width, height, pad = 1400, 900, 20
@@ -51,7 +93,8 @@ def render(root, output):
                 if len(coords) >= 3:
                     color = palette[polygon.layer % len(palette)]
                     draw.polygon(coords, fill=color, outline=color[:3]+(220,))
-            draw.text((pad, 5), "GDS layer IDs" + (f" (first 30 of {len(layers)})" if len(layers)>30 else ""), fill=(226,232,240,255))
+            heading = "Top-level chip geometry (cell interiors omitted) - GDS layer IDs" if overview else "GDS layer IDs"
+            draw.text((pad, 5), heading + (f" (first 30 of {len(layers)})" if len(layers)>30 else ""), fill=(226,232,240,255))
             for index, layer in enumerate(legend_layers):
                 left = pad + (index % 10) * 135
                 top = 25 + (index // 10) * 22
@@ -62,6 +105,8 @@ def render(root, output):
             target = output / relative.with_suffix(".png")
             target.parent.mkdir(parents=True,exist_ok=True)
             image.save(target)
+            if overview:
+                item.update(view="top-level-chip-geometry", topCell=cells[0].name)
             item.update(status="available",previewPath=target.resolve().relative_to(Path.cwd().resolve()).as_posix(),
                         sourceSha256=hashlib.sha256(filename.read_bytes()).hexdigest(),
                         boundsUm=[x0,y0,x1,y1],polygonCount=len(polygons),layers=sorted({p.layer for p in polygons}))
@@ -75,6 +120,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input")
     parser.add_argument("--output")
+    parser.add_argument("--chip-overview", action="store_true")
     parser.add_argument("--self-test", action="store_true")
     args = parser.parse_args()
     if args.self_test:
@@ -94,6 +140,6 @@ def main():
     cwd = Path.cwd().resolve()
     if root.is_symlink() or not root.resolve(strict=True).is_relative_to(cwd) or not output.resolve().is_relative_to(cwd):
         parser.error("Paths must stay within job workspace")
-    render(root,output)
+    render(root,output,args.chip_overview)
 if __name__ == "__main__":
     main()

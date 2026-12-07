@@ -36,6 +36,7 @@ export function registerModuleRoutes(app: FastifyInstance, repositories: Reposit
   app.post("/api/modules/:module/drafts", { preHandler: [allowPublicRunner(repositories), csrfGuardOrPublicRunner(repositories)], schema: { tags: ["drafts"], consumes: ["multipart/form-data"], params: { type: "object", required: ["module"], properties: { module: { enum: [...MODULE_IDS] } } } } }, async (request, reply) => {
     const moduleId = parseModuleId((request.params as { module?: string }).module);
     if (!request.edaUser!.allowedModules.includes(moduleId)) throw new ApiError(403, "MODULE_FORBIDDEN", "this user is not allowed to run this module");
+    if (!registry.get(moduleId)) throw new ApiError(409, "MODULE_UNAVAILABLE", "module backend is not registered");
     if (!request.isMultipart()) throw new ApiError(415, "MULTIPART_REQUIRED", "draft uploads require multipart/form-data");
     if (moduleId === "dtco") throw new ApiError(409, "DTCO_ROUTE_REQUIRED", "create DTCO jobs through the experiment API");
     const draft = await storage.createDraftArea();
@@ -56,7 +57,7 @@ export function registerModuleRoutes(app: FastifyInstance, repositories: Reposit
     const jobId = String((request.params as { jobId?: string }).jobId || ""); const job = repositories.jobs.get(jobId);
     if (!job || job.ownerId !== request.edaUser!.id && request.edaUser!.role !== "admin") throw new ApiError(404, "NOT_FOUND", "job not found");
     if (request.edaUser!.role !== "admin" && !request.edaUser!.allowedModules.includes(job.moduleId)) throw new ApiError(403, "MODULE_FORBIDDEN", "this user is no longer allowed to run this module");
-    if (job.moduleId === "dtco" || repositories.database.sqlite.prepare("SELECT id FROM dtco_pipeline_nodes WHERE job_id=?").get(job.id)) throw new ApiError(409, "DTCO_ROUTE_REQUIRED", "prepare integrated DTCO children through the experiment API");
+    if (job.moduleId === "dtco" || repositories.database.sqlite.prepare("SELECT id FROM dtco_pipeline_nodes WHERE job_id=?").get(job.id) || repositories.database.sqlite.prepare("SELECT id FROM dtco_scan_stages WHERE job_id=?").get(job.id)) throw new ApiError(409, "DTCO_ROUTE_REQUIRED", "prepare integrated DTCO children through the experiment API");
     if (job.status !== "draft") throw new ApiError(409, "DRAFT_IMMUTABLE", "only draft jobs may be validated");
     const body = (request.body || {}) as { fileRoles?: Record<string, string>; parameters?: JsonObject; technologyLibraryId?: string | null };
     const manifest = structuredClone(job.inputManifest);
@@ -72,6 +73,8 @@ export function registerModuleRoutes(app: FastifyInstance, repositories: Reposit
       const toolConfigurations = repositories.tools.active(job.moduleId); const validatingJob = { ...repositories.jobs.get(jobId)!, inputManifest: manifest, parameters, toolConfigurations: toolConfigurations.map(snapshot) };
       const acgResearchSource=bindAcgResearchSource(repositories,validatingJob,parameters);
       const context = { acgResearchSource, moduleId: job.moduleId, storageRoot: storage.root, now: () => new Date().toISOString(), job: validatingJob, files: manifest.files, technology, toolConfigurations, toolHealth: Object.fromEntries(toolConfigurations.map((tool) => [tool.id, repositories.tools.latestHealth(tool.id)])), toolBindings: runtimeBindings(repositories, toolConfigurations), technologies: technology ? [technology] : [] } as const;
+      const additionalValidation = await adapter.validate?.(context);
+      if (additionalValidation && (!additionalValidation.valid || additionalValidation.errors.length)) throw additionalValidation.errors[0] || new Error("module validation failed");
       const validation = await adapter.validateDraft(context);
       if (!validation.valid || validation.errors.length) throw validation.errors[0] || new Error("draft validation failed");
       const plan = await adapter.buildPlan(context); if (!plan.steps.length) throw new ApiError(409, "EMPTY_PLAN", "module returned an empty execution plan");
@@ -82,7 +85,7 @@ export function registerModuleRoutes(app: FastifyInstance, repositories: Reposit
         if (state?.status !== "healthy") throw new ApiError(409, "TOOL_UNHEALTHY", `planned tool ${id} has no successful current health probe`, { status: state?.status || "not_configured" });
       }
       const tools = ids.map((id) => snapshot(repositories.tools.get(id))); const versions = Object.fromEntries(tools.map((tool) => [tool.toolId, repositories.tools.latestHealth(tool.id)?.version || null]));
-      const ready = repositories.jobs.setDraft(jobId, manifest, parameters, plan.capabilityVersion, tools, versions, { ...plan, warnings: [...plan.warnings, ...validation.warnings] });
+      const ready = repositories.jobs.setDraft(jobId, manifest, parameters, plan.capabilityVersion, tools, versions, { ...plan, warnings: [...plan.warnings, ...(additionalValidation?.warnings || []), ...validation.warnings] });
       await storage.writeManifest(jobId, ready.inputManifest); await storage.freezeInputs(jobId); repositories.jobs.appendEvent(jobId, null, "success", "system", "Draft validation succeeded; inputs are immutable");
       return success(ready);
     } catch (error) {

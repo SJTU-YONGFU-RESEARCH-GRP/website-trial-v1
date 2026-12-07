@@ -19,6 +19,12 @@ export class EdaDatabase {
       if (applied.includes(migration.version)) continue;
       this.transaction(() => {
         this.sqlite.exec(migration.sql);
+        if ('columns' in migration) {
+          for (const [table, columns] of Object.entries(migration.columns)) {
+            const present = new Set(this.sqlite.prepare(`PRAGMA table_info(${table})`).all().map(row => String(row.name)));
+            for (const [name, type] of Object.entries(columns)) if (!present.has(name)) this.sqlite.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`);
+          }
+        }
         this.sqlite.prepare("INSERT INTO schema_migrations(version,name,applied_at) VALUES (?,?,?)")
           .run(migration.version, migration.name, new Date().toISOString());
       });

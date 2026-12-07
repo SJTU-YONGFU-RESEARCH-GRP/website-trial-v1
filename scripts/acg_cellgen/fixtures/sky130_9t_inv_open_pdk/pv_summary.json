@@ -1,0 +1,95 @@
+{
+  "cell": "sky130_inverter",
+  "checks": [
+    "drc",
+    "lvs"
+  ],
+  "deck_hash": "sha256:198cd972a7c03b019b25030402e8b093ff113b0a8338e4329681c49d490b7444",
+  "drc": {
+    "coverage_schema": "sky130.open-pdk-drc.v2",
+    "decks": [
+      {
+        "deck_sha256": "6cbb73fc445eae75e7827a7eaa94d79dd107205dbef28b01c9a15685746919e2",
+        "groups": [
+          "FEOL",
+          "BEOL",
+          "OFFGRID"
+        ],
+        "id": "sky130A_mr",
+        "log": "/out/sky130_drc/sky130A_mr.log",
+        "marker_count": 0,
+        "report": "/out/sky130_drc/sky130A_mr.lyrdb",
+        "report_sha256": "d64e981a1849786ccd818925f34b5857275146b2e5e722eb3416cad6aa4b9d2d",
+        "status": "PASS"
+      },
+      {
+        "deck_sha256": "efa5c6c99d43d7311219f4ca62e8ae27d726f816aa967941eac5dffe4d0b7f30",
+        "groups": [
+          "FEOL",
+          "BEOL",
+          "OFFGRID"
+        ],
+        "id": "sky130A_feol",
+        "log": "/out/sky130_drc/sky130A_feol.log",
+        "marker_count": 0,
+        "report": "/out/sky130_drc/sky130A_feol.lyrdb",
+        "report_sha256": "a2761dd477e779f127d1edb145a9e28f07ff72dcd022500a217ebc65792121a7",
+        "status": "PASS"
+      }
+    ],
+    "exit_code": 0,
+    "gds_sha256": "2489efdd5a14e109abaad3a16bd6345cae519345235a1e7432b614e2bb35ca33",
+    "marker_count": 0,
+    "pass": true,
+    "report": "/out/sky130_drc/drc-coverage.json",
+    "scope": "OPEN_PDK_DRC",
+    "status": "PASS"
+  },
+  "evidence_hash": "sha256:d11ebabb802bb4d85f691e9e52fa6e5a633c1d4779293edc243e7019dce841fc",
+  "gds": "/inputs/candidate.gds",
+  "gds_hash": "sha256:2489efdd5a14e109abaad3a16bd6345cae519345235a1e7432b614e2bb35ca33",
+  "layout_topcell": "sky130_inverter_w1_0",
+  "lvs": {
+    "deck_sha256": "447865a68283a0b21ed3ed48162a273f60703bb11851cc9f59e393bf0120bfa2",
+    "exit_code": 0,
+    "extracted": "/out/sky130_lvs/extracted.sp",
+    "gds_sha256": "2489efdd5a14e109abaad3a16bd6345cae519345235a1e7432b614e2bb35ca33",
+    "log": "/out/sky130_lvs/lvs.log",
+    "named_ports": {
+      "disconnected": [],
+      "expected": [
+        "A",
+        "Y",
+        "VDD",
+        "VSS"
+      ],
+      "extra": [],
+      "missing": [],
+      "pass": true
+    },
+    "pass": true,
+    "reference_sha256": "db2f67d16608256c8595b91a1564420b3796cde6190cb9038ecb145aa55aac6d",
+    "report": "/out/sky130_lvs/lvs.lvsdb",
+    "scope": "OPEN_PDK_LVS",
+    "status": "PASS"
+  },
+  "lvs_netlist": "/out/sky130_inverter_w1_0_lvs.sp",
+  "overall_status": "PASS",
+  "pass": true,
+  "pdk": "sky130",
+  "pdk_evidence": {
+    "drc_runner_hash": "sha256:6cbb73fc445eae75e7827a7eaa94d79dd107205dbef28b01c9a15685746919e2",
+    "lvs_runner_hash": "sha256:447865a68283a0b21ed3ed48162a273f60703bb11851cc9f59e393bf0120bfa2",
+    "root": "/pdk",
+    "variant": "A"
+  },
+  "run_dir": "/out",
+  "schema_version": 2,
+  "source_netlist_hash": "sha256:47a45e7287afe4a09734fba85f046086d8f8e5b82eced6f09c1235d0618d30e1",
+  "timestamp": "2026-11-17T11:18:23.328033+00:00",
+  "tool": {
+    "driver": "/src/proj/autocellgen-MR/scripts/pv/run_pv.py",
+    "python": "3.10.12"
+  },
+  "topcell": "sky130_inverter_w1_0"
+}

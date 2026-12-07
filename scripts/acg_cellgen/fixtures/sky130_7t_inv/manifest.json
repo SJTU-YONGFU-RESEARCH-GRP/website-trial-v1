@@ -1,0 +1,96 @@
+{
+  "mode": "routed",
+  "schema_version": 1,
+  "technology": "sky130",
+  "terminals": [
+    {
+      "expected_net": "A",
+      "id": "r0:shared:gate:0",
+      "kind": "GateRun",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 0.375,
+        "y": 1.2
+      }
+    },
+    {
+      "expected_net": "A",
+      "id": "r0:p:gate:0",
+      "kind": "GateRun",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 1.455,
+        "y": 0.8
+      }
+    },
+    {
+      "expected_net": "VDD",
+      "id": "r0:p:diff:0",
+      "kind": "PowerRail",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 0.195,
+        "y": 2.1
+      }
+    },
+    {
+      "expected_net": "Y",
+      "id": "r0:p:diff:1",
+      "kind": "DiffusionComponent",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 0.555,
+        "y": 1.5
+      }
+    },
+    {
+      "expected_net": "VDD",
+      "id": "r0:p:diff:2",
+      "kind": "PowerRail",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 1.635,
+        "y": 2.1
+      }
+    },
+    {
+      "expected_net": "Y",
+      "id": "r0:p:diff:3",
+      "kind": "DiffusionComponent",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 1.275,
+        "y": 1.5
+      }
+    },
+    {
+      "expected_net": "VSS",
+      "id": "r0:n:diff:0",
+      "kind": "PowerRail",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 0.195,
+        "y": 0.0
+      }
+    },
+    {
+      "expected_net": "Y",
+      "id": "r0:n:diff:1",
+      "kind": "DiffusionComponent",
+      "physical_anchor": {
+        "layer": "M1",
+        "unit": "um",
+        "x": 0.555,
+        "y": 0.9
+      }
+    }
+  ],
+  "topcell": "sky130_inverter_w2_0"
+}
